@@ -33,11 +33,12 @@ jobs:
           node-version: 22
           cache: npm
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
+      # The runner already ships the Android SDK; we only need to accept its licenses so Gradle can fetch platform 36.
       - name: Accept Android SDK licenses
         run: yes | "${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
 
@@ -74,7 +75,13 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleRelease --no-daemon
+          # Maven Central sometimes rate-limits CI runners (HTTP 429); downloads are cached between attempts, so retrying works.
+          for attempt in 1 2 3 4; do
+            ./gradlew assembleRelease --no-daemon && exit 0
+            echo "::warning::Gradle attempt $attempt failed, retrying in $((attempt * 45))s"
+            sleep $((attempt * 45))
+          done
+          exit 1
 
       - name: Name the APK
         run: cp android/app/build/outputs/apk/release/app-release.apk "BunkSafe-1.0.${BUILD_NUMBER}.apk"
