@@ -1,0 +1,31 @@
+name: Create signing key
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  key:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Generate keystore and save it as repository secrets
+        env:
+          GH_TOKEN: ${{ secrets.ADMIN_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GH_TOKEN" ]; then echo "::error::Add the ADMIN_PAT secret first"; exit 1; fi
+          PASS=$(openssl rand -hex 12)
+          keytool -genkeypair -keystore release.jks -alias bunksafe -keyalg RSA -keysize 2048 -validity 36500 -storepass "$PASS" -keypass "$PASS" -dname "CN=BunkSafe, O=BunkSafe, C=IN"
+          keytool -list -keystore release.jks -storepass "$PASS" > /dev/null
+          base64 -w0 release.jks | gh secret set KEYSTORE_BASE64 --repo "$REPO"
+          printf %s "$PASS" | gh secret set KEYSTORE_PASSWORD --repo "$REPO"
+          printf %s "$PASS" | gh secret set KEY_PASSWORD --repo "$REPO"
+          printf %s bunksafe | gh secret set KEY_ALIAS --repo "$REPO"
+          echo "Signing key created and saved as secrets."
