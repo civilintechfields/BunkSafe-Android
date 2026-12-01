@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { CalendarClock, Check, Info } from 'lucide-react';
 import type { Data } from '../hooks/useAttendance';
+import { toISODate } from '../lib/attendanceEngine';
 import { DAY_NAMES, WEEK_ORDER, resolveFollow, weekdayOfISO } from '../lib/dayRules';
 import { Modal, btnGhost, btnPrimary, card, inputCls } from './ui';
 
@@ -43,7 +44,7 @@ export function FollowDayModal({ d, date, onClose }: { d: Data; date: string; on
   };
 
   return (
-    <Modal title="Which timetable today?" onClose={onClose}>
+    <Modal title={date === toISODate(new Date()) ? 'Which timetable today?' : 'Which timetable for this day?'} onClose={onClose}>
       {!d.rulesReady ? <NeedsMigration /> : (
         <div className="space-y-4">
           <p className="text-sm text-muted">

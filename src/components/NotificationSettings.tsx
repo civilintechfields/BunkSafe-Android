@@ -62,6 +62,22 @@ export default function NotificationSettings({ n, onCheckUpdate, checking }: {
               onChange={(e) => n.setPrefs({ reminder: e.target.checked })} aria-label="Daily reminder" />
           </span>
         </label>
+        {isNative && (
+          <div className="space-y-1">
+            <label className="flex items-center justify-between gap-3 text-sm">
+              <span>Class reminders <span className="block text-xs text-muted">Present / Absent / Cancelled buttons on each class</span></span>
+              <span className="flex items-center gap-2">
+                <select aria-label="When to remind" className={`${inputCls} !w-32`} value={n.prefs.classLeadMin}
+                  disabled={!n.prefs.classReminder} onChange={(e) => n.setPrefs({ classLeadMin: Number(e.target.value) })}>
+                  {[0, 5, 10, 15, 30].map((m) => <option key={m} value={m}>{m ? `${m} min before` : 'At start'}</option>)}
+                </select>
+                <input type="checkbox" className="h-4 w-4 accent-green-600" checked={n.prefs.classReminder}
+                  onChange={(e) => n.setPrefs({ classReminder: e.target.checked })} aria-label="Class reminders" />
+              </span>
+            </label>
+            <p className="text-xs text-muted">Tapping a button briefly opens BunkSafe to save your answer. Planned a week ahead; classes you have already marked are skipped.</p>
+          </div>
+        )}
         <label className="flex items-center justify-between gap-3 text-sm">
           <span>Low attendance alerts <span className="block text-xs text-muted">Near your FOS target or below the minimum</span></span>
           <input type="checkbox" className="h-4 w-4 accent-green-600" checked={n.prefs.alerts}

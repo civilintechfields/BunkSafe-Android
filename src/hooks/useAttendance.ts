@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import type {
   AttendanceLog,
@@ -8,6 +8,9 @@ import type {
   TimetableSlot,
 } from '../lib/attendanceEngine';
 import type { DateOverride, WeekdayRule } from '../lib/dayRules';
+import { cacheKey, kvDeleteMany, kvGetMany, kvSetMany, outboxKey } from '../lib/offlineStore';
+import { chunk, remapBackup, type BackupData } from '../lib/backup';
+import { isRetryable, newId, runOp, type NewOp, type Op, type OpResult } from '../lib/offlineSync';
 
 export interface Subject {
   id: string;
@@ -31,89 +34,255 @@ export interface ImportInput {
 }
 export interface ImportResult { subjectsAdded: number; slotsAdded: number; slotsSkipped: number }
 
+/** Everything the UI shows. Mirrored to IndexedDB so it is available with no network. */
+interface Snap {
+  semester: Semester | null;
+  subjects: Subject[];
+  slots: TimetableSlot[];
+  logs: AttendanceLog[];
+  weekdayRules: WeekdayRule[];
+  dateOverrides: DateOverride[];
+  /** false until the day-rules SQL migration has been run (the app works without it). */
+  rulesReady: boolean;
+}
+const EMPTY: Snap = {
+  semester: null, subjects: [], slots: [], logs: [], weekdayRules: [], dateOverrides: [], rulesReady: true,
+};
+
+const PULL_EVERY_MS = 60_000;
+const RETRY_EVERY_MS = 20_000;
+const PAGE = 1000; // PostgREST returns at most 1000 rows per request
+
 /** Postgres 42P01 / PostgREST PGRST205: the table has not been created yet. */
 const isMissingTable = (e: { code?: string; message: string }) =>
   e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message);
 
-/** Single data layer: loads the active semester and exposes every mutation. */
+type Fetched = { ok: true; snap: Snap } | { ok: false; retry: boolean; message: string };
+const fail = (e: { message: string; code?: string }, status: number): Fetched =>
+  ({ ok: false, retry: isRetryable({ ...e, status }), message: e.message });
+
+/** Downloads the active semester and everything in it. */
+async function fetchAll(userId: string): Promise<Fetched> {
+  const p = await supabase.from('profiles').select('active_semester_id').eq('id', userId).maybeSingle();
+  if (p.error) return fail(p.error, p.status);
+
+  let semId: string | null = p.data?.active_semester_id ?? null;
+  if (!semId) {
+    const c = await supabase.from('semesters').insert({ user_id: userId, name: 'Semester 1' }).select('id').single();
+    if (c.error || !c.data) return fail(c.error ?? { message: 'Could not create semester' }, c.status);
+    const u = await supabase.from('profiles').upsert({ id: userId, active_semester_id: c.data.id });
+    if (u.error) return fail(u.error, u.status);
+    semId = c.data.id as string;
+  }
+
+  const [sem, sub, sl, wr, dov] = await Promise.all([
+    supabase.from('semesters').select('id,name').eq('id', semId).single(),
+    supabase.from('subjects').select('*').eq('semester_id', semId).order('name'),
+    supabase.from('timetable_slots').select('*').eq('semester_id', semId),
+    supabase.from('weekday_rules').select('*').eq('semester_id', semId),
+    supabase.from('date_overrides').select('*').eq('semester_id', semId),
+  ]);
+  const bad = [sem, sub, sl].find((r) => r.error);
+  if (bad?.error) return fail(bad.error, bad.status);
+
+  const subjects = (sub.data ?? []).map((s) => ({
+    ...s,
+    min_attendance_pct: Number(s.min_attendance_pct),
+    fos_buffer_pct: Number(s.fos_buffer_pct),
+  })) as Subject[];
+
+  const logs: AttendanceLog[] = [];
+  if (subjects.length) {
+    const ids = subjects.map((s) => s.id);
+    for (let from = 0; ; from += PAGE) {
+      const r = await supabase.from('attendance_logs').select('*').in('subject_id', ids)
+        .order('id').range(from, from + PAGE - 1);
+      if (r.error) return fail(r.error, r.status);
+      logs.push(...(r.data as AttendanceLog[]));
+      if (r.data.length < PAGE) break;
+    }
+  }
+
+  // Day rules are optional: a missing table just turns the feature off instead of breaking the app.
+  const ruleErr = wr.error ?? dov.error;
+  if (ruleErr && !isMissingTable(ruleErr)) return fail(ruleErr, (wr.error ? wr.status : dov.status));
+
+  return {
+    ok: true,
+    snap: {
+      semester: sem.data as Semester,
+      subjects,
+      slots: sl.data as TimetableSlot[],
+      logs,
+      weekdayRules: ruleErr ? [] : (wr.data as WeekdayRule[]),
+      dateOverrides: ruleErr ? [] : (dov.data as DateOverride[]),
+      rulesReady: !ruleErr,
+    },
+  };
+}
+
+const sameTime = (a: string, b: string) => a.slice(0, 5) === b.slice(0, 5);
+
+/**
+ * Single data layer, offline-first.
+ *  - The UI always reads a local snapshot (kept in IndexedDB), so every screen works with no network.
+ *  - Every change is applied to the snapshot at once and queued; the queue is replayed to Supabase
+ *    in order whenever the network is available, then the snapshot is refreshed from the server.
+ */
 export function useAttendance(userId: string) {
-  const [semester, setSemester] = useState<Semester | null>(null);
-  const [subjects, setSubjects] = useState<Subject[]>([]);
-  const [slots, setSlots] = useState<TimetableSlot[]>([]);
-  const [logs, setLogs] = useState<AttendanceLog[]>([]);
-  const [weekdayRules, setWeekdayRules] = useState<WeekdayRule[]>([]);
-  const [dateOverrides, setDateOverrides] = useState<DateOverride[]>([]);
-  /** false until the day-rules SQL migration has been run (the app works without it). */
-  const [rulesReady, setRulesReady] = useState(true);
+  const [snap, setSnap] = useState<Snap>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [online, setOnline] = useState(() => (typeof navigator === 'undefined' ? true : navigator.onLine));
+  const [pending, setPending] = useState(0);
+  const [syncing, setSyncing] = useState(false);
+  const [lastSynced, setLastSynced] = useState<number | null>(null);
 
-  /** Creates a semester and makes it the active one. Returns its id. */
-  const createSemester = useCallback(
-    async (name: string) => {
-      const { data, error } = await supabase
-        .from('semesters').insert({ user_id: userId, name }).select('id').single();
-      if (error || !data) { setError(error?.message ?? 'Could not create semester'); return null; }
-      const r = await supabase.from('profiles').upsert({ id: userId, active_semester_id: data.id });
-      if (r.error) { setError(r.error.message); return null; }
-      return data.id as string;
-    },
-    [userId],
-  );
+  const snapRef = useRef<Snap>(EMPTY);
+  const outboxRef = useRef<Op[]>([]);
+  /** bumped on every local change; a server refresh that started before a change is discarded. */
+  const versionRef = useRef(0);
+  const readyRef = useRef(false);
+  const flushing = useRef(false);
+  const lastPullAt = useRef(0);
+  const writeChain = useRef<Promise<void>>(Promise.resolve());
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const { data: profile, error: pe } = await supabase
-      .from('profiles').select('active_semester_id').eq('id', userId).maybeSingle();
-    if (pe) { setError(pe.message); setLoading(false); return; }
+  const apply = useCallback((s: Snap) => { snapRef.current = s; setSnap(s); }, []);
 
-    const semId: string | null = profile?.active_semester_id ?? (await createSemester('Semester 1'));
-    if (!semId) { setLoading(false); return; }
+  /** Writes snapshot + queue together; writes are serialised so the newest state always lands last. */
+  const persist = useCallback(() => {
+    if (!readyRef.current) return;
+    writeChain.current = writeChain.current.then(() => kvSetMany([
+      [cacheKey(userId), { ...snapRef.current, savedAt: Date.now() }],
+      [outboxKey(userId), outboxRef.current],
+    ]));
+  }, [userId]);
 
-    const [sem, sub, sl, wr, dov] = await Promise.all([
-      supabase.from('semesters').select('id,name').eq('id', semId).single(),
-      supabase.from('subjects').select('*').eq('semester_id', semId).order('name'),
-      supabase.from('timetable_slots').select('*').eq('semester_id', semId),
-      supabase.from('weekday_rules').select('*').eq('semester_id', semId),
-      supabase.from('date_overrides').select('*').eq('semester_id', semId),
-    ]);
-    const err = sem.error ?? sub.error ?? sl.error;
-    if (err) { setError(err.message); setLoading(false); return; }
-
-    const subs = (sub.data ?? []).map((s) => ({
-      ...s,
-      min_attendance_pct: Number(s.min_attendance_pct),
-      fos_buffer_pct: Number(s.fos_buffer_pct),
-    })) as Subject[];
-
-    let loaded: AttendanceLog[] = [];
-    if (subs.length) {
-      const r = await supabase.from('attendance_logs').select('*').in('subject_id', subs.map((s) => s.id));
-      if (r.error) { setError(r.error.message); setLoading(false); return; }
-      loaded = r.data as AttendanceLog[];
+  // ------------------------------------------------------------- server -> device
+  /** Replaces the local snapshot with the server's. Returns true when it was applied. */
+  const pull = useCallback(async (): Promise<boolean> => {
+    const start = versionRef.current;
+    let r: Fetched;
+    try { r = await fetchAll(userId); } catch (e) { r = { ok: false, retry: true, message: String(e) }; }
+    if (!r.ok) {
+      if (r.retry) setOnline(false); else setError(r.message);
+      return false;
     }
-    // Day rules are optional: a missing table just turns the feature off instead of breaking the app.
-    const ruleErr = wr.error ?? dov.error;
-    if (ruleErr && !isMissingTable(ruleErr)) { setError(ruleErr.message); setLoading(false); return; }
-    setRulesReady(!ruleErr);
-    setWeekdayRules(ruleErr ? [] : (wr.data as WeekdayRule[]));
-    setDateOverrides(ruleErr ? [] : (dov.data as DateOverride[]));
-    setSemester(sem.data as Semester);
-    setSubjects(subs);
-    setSlots(sl.data as TimetableSlot[]);
-    setLogs(loaded);
-    setLoading(false);
-  }, [userId, createSemester]);
+    setOnline(true);
+    lastPullAt.current = Date.now();
+    // The user changed something while we were downloading: keep their version, the next sync reconciles.
+    if (versionRef.current !== start || outboxRef.current.length) return false;
+    readyRef.current = true;
+    apply(r.snap);
+    setLastSynced(Date.now());
+    persist();
+    return true;
+  }, [userId, apply, persist]);
 
-  useEffect(() => { void load(); }, [load]);
+  // ------------------------------------------------------------- device -> server
+  /** Replays queued changes in order, then refreshes from the server. */
+  const flush = useCallback(async (): Promise<void> => {
+    if (flushing.current || !outboxRef.current.length) return;
+    flushing.current = true;
+    setSyncing(true);
+    let failed = 0;
+    let lastMsg = '';
+    let stalled = false;
+    try {
+      const { data } = await supabase.auth.getSession(); // also refreshes an expired token
+      if (!data.session) {
+        stalled = true;
+      } else {
+        while (outboxRef.current.length) {
+          const op = outboxRef.current[0];
+          let res: OpResult;
+          try { res = await runOp(op); } catch (e) { res = { ok: false, retry: true, message: String(e) }; }
+          if (!res.ok && res.retry) { stalled = true; break; }
+          if (!res.ok) { failed++; lastMsg = res.message; } // permanent: the server will never accept it
+          outboxRef.current = outboxRef.current.filter((o) => o.id !== op.id);
+          setPending(outboxRef.current.length);
+          persist();
+        }
+      }
+    } catch {
+      stalled = true;
+    } finally {
+      flushing.current = false;
+      setSyncing(false);
+    }
+    if (stalled) { setOnline(false); return; }
+    setOnline(true);
+    if (failed) {
+      setError(`${failed} change${failed > 1 ? 's' : ''} made offline could not be saved (${lastMsg}). Your data was refreshed from the server.`);
+    }
+    if (!outboxRef.current.length) await pull();
+  }, [persist, pull]);
+
+  /** Push anything pending, otherwise refresh (throttled unless `force`). */
+  const sync = useCallback(async (force = false) => {
+    if (!force && !navigator.onLine) { setOnline(false); return; }
+    if (outboxRef.current.length) await flush();
+    else if (force || Date.now() - lastPullAt.current > PULL_EVERY_MS) await pull();
+  }, [flush, pull]);
+
+  // ------------------------------------------------------------------- startup
+  useEffect(() => {
+    let dead = false;
+    (async () => {
+      const [c, o] = await kvGetMany([cacheKey(userId), outboxKey(userId)]);
+      if (dead) return;
+      outboxRef.current = Array.isArray(o) ? (o as Op[]) : [];
+      setPending(outboxRef.current.length);
+      if (c) {
+        const { savedAt, ...cached } = c as Snap & { savedAt?: number };
+        readyRef.current = true;
+        apply({ ...EMPTY, ...cached });
+        setLastSynced(savedAt ?? null);
+        setLoading(false); // open instantly from the cache, refresh in the background
+      }
+      await sync(true);
+      if (!dead) setLoading(false);
+    })();
+    return () => { dead = true; };
+  }, [userId, apply, sync]);
+
+  // Come back online / return to the app / keep retrying while changes are waiting.
+  useEffect(() => {
+    const onOnline = () => { setOnline(true); void sync(true); };
+    const onOffline = () => setOnline(false);
+    const onVisible = () => { if (document.visibilityState === 'visible') void sync(); };
+    const timer = window.setInterval(() => { if (outboxRef.current.length) void sync(); }, RETRY_EVERY_MS);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [sync]);
+
+  /** Apply a change locally right now and queue it for the server. */
+  const commit = (fn: (s: Snap) => Snap, ops: NewOp[] = []) => {
+    versionRef.current++;
+    apply(fn(snapRef.current));
+    if (ops.length) {
+      outboxRef.current = [...outboxRef.current, ...ops.map((o) => ({ ...o, id: newId() }) as Op)];
+      setPending(outboxRef.current.length);
+    }
+    persist();
+    if (ops.length) void sync();
+  };
 
   // ---------------------------------------------------------------- logs
   const addLogs = async (rows: NewLog[]) => {
     if (!rows.length) return true;
-    const { data, error } = await supabase
-      .from('attendance_logs').insert(rows.map((r) => ({ ...r, user_id: userId }))).select();
-    if (error) { setError(error.message); return false; }
-    setLogs((p) => [...p, ...(data as AttendanceLog[])]);
+    const made = rows.map((r) => ({ ...r, id: newId() })) as AttendanceLog[];
+    commit(
+      (s) => ({ ...s, logs: [...s.logs, ...made] }),
+      [{ kind: 'upsert', table: 'attendance_logs', row: made.map((l) => ({ ...l, user_id: userId })) }],
+    );
     return true;
   };
 
@@ -121,155 +290,234 @@ export function useAttendance(userId: string) {
   const setStatus = async (entry: ScheduleEntry, date: string, status: AttendanceStatus) => {
     const cur = entry.log;
     if (!cur?.id) { await addLogs([{ subject_id: entry.subjectId, date, status, is_override: false }]); return; }
+    const id = cur.id;
     if (cur.status === status) {
-      const { error } = await supabase.from('attendance_logs').delete().eq('id', cur.id);
-      if (error) { setError(error.message); return; }
-      setLogs((p) => p.filter((l) => l.id !== cur.id));
+      commit((s) => ({ ...s, logs: s.logs.filter((l) => l.id !== id) }),
+        [{ kind: 'delete', table: 'attendance_logs', match: { id } }]);
     } else {
-      const { data, error } = await supabase
-        .from('attendance_logs').update({ status }).eq('id', cur.id).select().single();
-      if (error) { setError(error.message); return; }
-      setLogs((p) => p.map((l) => (l.id === cur.id ? (data as AttendanceLog) : l)));
+      commit((s) => ({ ...s, logs: s.logs.map((l) => (l.id === id ? { ...l, status } : l)) }),
+        [{ kind: 'update', table: 'attendance_logs', match: { id }, patch: { status } }]);
     }
   };
 
+  /** Removes logs for good (a mistaken extra class, or a whole day's records). */
+  const deleteLogs = async (ids: string[]) => {
+    const gone = new Set(ids);
+    if (!gone.size) return true;
+    commit((s) => ({ ...s, logs: s.logs.filter((l) => !l.id || !gone.has(l.id)) }),
+      [...gone].map((id) => ({ kind: 'delete' as const, table: 'attendance_logs', match: { id } })));
+    return true;
+  };
+  const deleteLog = (id: string) => deleteLogs([id]);
+
   // ------------------------------------------------------------ subjects
   const saveSubject = async (id: string | null, input: SubjectInput) => {
-    if (!semester) return;
+    const sem = snapRef.current.semester;
+    if (!sem) return;
     if (id) {
-      const { data, error } = await supabase.from('subjects').update(input).eq('id', id).select().single();
-      if (error) { setError(error.message); return; }
-      setSubjects((p) => p.map((s) => (s.id === id ? ({ ...s, ...data } as Subject) : s)));
+      commit((s) => ({ ...s, subjects: s.subjects.map((x) => (x.id === id ? { ...x, ...input } : x)) }),
+        [{ kind: 'update', table: 'subjects', match: { id }, patch: { ...input } }]);
     } else {
-      const { data, error } = await supabase
-        .from('subjects').insert({ ...input, semester_id: semester.id }).select().single();
-      if (error) { setError(error.message); return; }
-      setSubjects((p) => [...p, data as Subject]);
+      const row: Subject = { ...input, id: newId(), semester_id: sem.id };
+      commit((s) => ({ ...s, subjects: [...s.subjects, row] }),
+        [{ kind: 'upsert', table: 'subjects', row: { ...row } }]);
     }
   };
 
   const deleteSubject = async (id: string) => {
-    const { error } = await supabase.from('subjects').delete().eq('id', id); // cascades slots + logs
-    if (error) { setError(error.message); return; }
-    setSubjects((p) => p.filter((s) => s.id !== id));
-    setSlots((p) => p.filter((s) => s.subject_id !== id));
-    setLogs((p) => p.filter((l) => l.subject_id !== id));
+    commit( // the server cascades to slots + logs
+      (s) => ({
+        ...s,
+        subjects: s.subjects.filter((x) => x.id !== id),
+        slots: s.slots.filter((x) => x.subject_id !== id),
+        logs: s.logs.filter((l) => l.subject_id !== id),
+      }),
+      [{ kind: 'delete', table: 'subjects', match: { id } }],
+    );
   };
 
   // --------------------------------------------------------------- slots
   const addSlot = async (day_of_week: number, start_time: string, subject_id: string) => {
-    if (!semester) return;
-    const { data, error } = await supabase
-      .from('timetable_slots').insert({ semester_id: semester.id, day_of_week, start_time, subject_id })
-      .select().single();
-    if (error) { setError(error.message); return; }
-    setSlots((p) => [...p, data as TimetableSlot]);
+    const sem = snapRef.current.semester;
+    if (!sem) return;
+    if (snapRef.current.slots.some((x) => x.day_of_week === day_of_week && sameTime(x.start_time, start_time))) {
+      setError('There is already a slot at that time on that day.');
+      return;
+    }
+    const row = { id: newId(), semester_id: sem.id, day_of_week, start_time, subject_id };
+    commit((s) => ({ ...s, slots: [...s.slots, row] }), [{ kind: 'upsert', table: 'timetable_slots', row: { ...row } }]);
   };
 
   const updateSlot = async (id: string, patch: Partial<Pick<TimetableSlot, 'start_time' | 'subject_id'>>) => {
-    const { data, error } = await supabase.from('timetable_slots').update(patch).eq('id', id).select().single();
-    if (error) { setError(error.message); return; }
-    setSlots((p) => p.map((s) => (s.id === id ? (data as TimetableSlot) : s)));
+    const cur = snapRef.current.slots.find((x) => x.id === id);
+    if (!cur) return;
+    if (patch.start_time && snapRef.current.slots.some(
+      (x) => x.id !== id && x.day_of_week === cur.day_of_week && sameTime(x.start_time, patch.start_time!),
+    )) {
+      setError('There is already a slot at that time on that day.');
+      return;
+    }
+    commit((s) => ({ ...s, slots: s.slots.map((x) => (x.id === id ? { ...x, ...patch } : x)) }),
+      [{ kind: 'update', table: 'timetable_slots', match: { id }, patch: { ...patch } }]);
   };
 
   const removeSlot = async (id: string) => {
-    const { error } = await supabase.from('timetable_slots').delete().eq('id', id);
-    if (error) { setError(error.message); return; }
-    setSlots((p) => p.filter((s) => s.id !== id));
+    commit((s) => ({ ...s, slots: s.slots.filter((x) => x.id !== id) }),
+      [{ kind: 'delete', table: 'timetable_slots', match: { id } }]);
   };
 
   // ---------------------------------------------------------- day rules
   /** Recurring: every `dow` runs `follows`'s timetable. `null` removes the rule. */
   const setWeekdayRule = async (dow: number, follows: number | null) => {
-    if (!semester) return false;
+    const sem = snapRef.current.semester;
+    if (!sem) return false;
+    if (!snapRef.current.rulesReady) { setError('Day rules are not set up yet (run the 002 migration).'); return false; }
     if (follows === null || follows === dow) {
-      const { error } = await supabase.from('weekday_rules').delete().eq('semester_id', semester.id).eq('day_of_week', dow);
-      if (error) { setError(error.message); return false; }
-      setWeekdayRules((p) => p.filter((r) => r.day_of_week !== dow));
+      commit((s) => ({ ...s, weekdayRules: s.weekdayRules.filter((r) => r.day_of_week !== dow) }),
+        [{ kind: 'delete', table: 'weekday_rules', match: { semester_id: sem.id, day_of_week: dow } }]);
       return true;
     }
-    const { data, error } = await supabase.from('weekday_rules')
-      .upsert({ semester_id: semester.id, day_of_week: dow, follows_dow: follows }, { onConflict: 'semester_id,day_of_week' })
-      .select().single();
-    if (error) { setError(error.message); return false; }
-    setWeekdayRules((p) => [...p.filter((r) => r.day_of_week !== dow), data as WeekdayRule]);
+    const local: WeekdayRule = { id: newId(), day_of_week: dow, follows_dow: follows };
+    commit((s) => ({ ...s, weekdayRules: [...s.weekdayRules.filter((r) => r.day_of_week !== dow), local] }),
+      [{
+        kind: 'upsert', table: 'weekday_rules', onConflict: 'semester_id,day_of_week',
+        row: { semester_id: sem.id, day_of_week: dow, follows_dow: follows },
+      }]);
     return true;
   };
 
   /** One-off: `date` runs `follows`'s timetable. `null` removes the override. */
   const setDateOverride = async (date: string, follows: number | null) => {
-    if (!semester) return false;
+    const sem = snapRef.current.semester;
+    if (!sem) return false;
+    if (!snapRef.current.rulesReady) { setError('Day rules are not set up yet (run the 002 migration).'); return false; }
     if (follows === null) {
-      const { error } = await supabase.from('date_overrides').delete().eq('semester_id', semester.id).eq('on_date', date);
-      if (error) { setError(error.message); return false; }
-      setDateOverrides((p) => p.filter((o) => o.on_date.slice(0, 10) !== date));
+      commit((s) => ({ ...s, dateOverrides: s.dateOverrides.filter((o) => o.on_date.slice(0, 10) !== date) }),
+        [{ kind: 'delete', table: 'date_overrides', match: { semester_id: sem.id, on_date: date } }]);
       return true;
     }
-    const { data, error } = await supabase.from('date_overrides')
-      .upsert({ semester_id: semester.id, on_date: date, follows_dow: follows }, { onConflict: 'semester_id,on_date' })
-      .select().single();
-    if (error) { setError(error.message); return false; }
-    setDateOverrides((p) => [...p.filter((o) => o.on_date.slice(0, 10) !== date), data as DateOverride]);
+    const local: DateOverride = { id: newId(), on_date: date, follows_dow: follows };
+    commit((s) => ({ ...s, dateOverrides: [...s.dateOverrides.filter((o) => o.on_date.slice(0, 10) !== date), local] }),
+      [{
+        kind: 'upsert', table: 'date_overrides', onConflict: 'semester_id,on_date',
+        row: { semester_id: sem.id, on_date: date, follows_dow: follows },
+      }]);
     return true;
   };
 
   // -------------------------------------------------------------- import
   /** Bulk-adds subjects (matched to existing ones by name) and weekly slots from a parsed timetable. */
   const importTimetable = async ({ subjects: incoming, slots: newSlots, replaceSlots }: ImportInput): Promise<ImportResult | null> => {
+    const { semester, subjects, slots } = snapRef.current;
     if (!semester) return null;
     const key = (n: string) => n.trim().toLowerCase();
     const byName = new Map(subjects.map((x) => [key(x.name), x]));
+    const ops: NewOp[] = [];
 
-    const toCreate = incoming.filter((x) => x.name.trim() && !byName.has(key(x.name)));
-    let created: Subject[] = [];
-    if (toCreate.length) {
-      const { data, error } = await supabase.from('subjects').insert(
-        toCreate.map((x) => ({
-          semester_id: semester.id, name: x.name.trim(), category: x.category,
-          min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1,
-        })),
-      ).select();
-      if (error) { setError(error.message); return null; }
-      created = (data ?? []).map((x) => ({
-        ...x, min_attendance_pct: Number(x.min_attendance_pct), fos_buffer_pct: Number(x.fos_buffer_pct),
-      })) as Subject[];
-      created.forEach((x) => byName.set(key(x.name), x));
-      setSubjects((p) => [...p, ...created]);
+    const created: Subject[] = [];
+    for (const x of incoming) {
+      if (!x.name.trim() || byName.has(key(x.name))) continue;
+      const row: Subject = {
+        id: newId(), semester_id: semester.id, name: x.name.trim(), category: x.category,
+        min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1,
+      };
+      byName.set(key(row.name), row);
+      created.push(row);
     }
+    if (created.length) ops.push({ kind: 'upsert', table: 'subjects', row: created.map((r) => ({ ...r })) });
 
-    if (replaceSlots && slots.length) {
-      const { error } = await supabase.from('timetable_slots').delete().eq('semester_id', semester.id);
-      if (error) { setError(error.message); return null; }
-      setSlots([]);
-    }
+    const clearSlots = replaceSlots && slots.length > 0;
+    if (clearSlots) ops.push({ kind: 'delete', table: 'timetable_slots', match: { semester_id: semester.id } });
+
     const taken = new Set((replaceSlots ? [] : slots).map((x) => `${x.day_of_week}|${x.start_time.slice(0, 5)}`));
-    const rows: { semester_id: string; day_of_week: number; start_time: string; subject_id: string }[] = [];
+    const rows: (TimetableSlot & { semester_id: string })[] = [];
     for (const sl of newSlots) {
       const subj = byName.get(key(sl.subject));
       const k = `${sl.day_of_week}|${sl.start_time}`;
       if (!subj || taken.has(k)) continue;
       taken.add(k);
-      rows.push({ semester_id: semester.id, day_of_week: sl.day_of_week, start_time: sl.start_time, subject_id: subj.id });
+      rows.push({ id: newId(), semester_id: semester.id, day_of_week: sl.day_of_week, start_time: sl.start_time, subject_id: subj.id });
     }
-    if (rows.length) {
-      const { data, error } = await supabase.from('timetable_slots').insert(rows).select();
-      if (error) { setError(error.message); return null; }
-      setSlots((p) => [...p, ...(data as TimetableSlot[])]);
-    }
+    if (rows.length) ops.push({ kind: 'upsert', table: 'timetable_slots', row: rows.map((r) => ({ ...r })) });
+
+    commit((s) => ({
+      ...s,
+      subjects: [...s.subjects, ...created],
+      slots: [...(clearSlots ? [] : s.slots), ...rows],
+    }), ops);
     return { subjectsAdded: created.length, slotsAdded: rows.length, slotsSkipped: newSlots.length - rows.length };
   };
 
   // ------------------------------------------------------------ semester
   const archiveAndStartNew = async (name: string) => {
-    if (!semester) return;
-    const { error } = await supabase.from('semesters').update({ is_archived: true }).eq('id', semester.id);
-    if (error) { setError(error.message); return; }
-    if (await createSemester(name.trim() || 'New Semester')) await load();
+    const old = snapRef.current.semester;
+    if (!old) return;
+    const next: Semester = { id: newId(), name: name.trim() || 'New Semester' };
+    commit(
+      (s) => ({ ...EMPTY, semester: next, rulesReady: s.rulesReady }),
+      [
+        { kind: 'upsert', table: 'semesters', row: { id: next.id, user_id: userId, name: next.name } },
+        { kind: 'upsert', table: 'profiles', row: { id: userId, active_semester_id: next.id } },
+        { kind: 'update', table: 'semesters', match: { id: old.id }, patch: { is_archived: true } },
+      ],
+    );
+  };
+
+  // -------------------------------------------------------------- restore
+  /** Replaces the active semester's contents with a validated backup (fresh ids), offline-safe. */
+  const restoreBackup = async (b: BackupData): Promise<boolean> => {
+    const { semester, rulesReady } = snapRef.current;
+    if (!semester) return false;
+    const rows = remapBackup(b, { semesterId: semester.id, userId, newId });
+    const ops: NewOp[] = [
+      { kind: 'delete', table: 'subjects', match: { semester_id: semester.id } }, // cascades slots + logs
+    ];
+    if (rulesReady) {
+      ops.push({ kind: 'delete', table: 'weekday_rules', match: { semester_id: semester.id } });
+      ops.push({ kind: 'delete', table: 'date_overrides', match: { semester_id: semester.id } });
+    }
+    const add = (table: string, list: Record<string, unknown>[]) =>
+      chunk(list, 500).forEach((part) => ops.push({ kind: 'upsert', table, row: part }));
+    add('subjects', rows.subjects);
+    add('timetable_slots', rows.slots);
+    add('attendance_logs', rows.logs);
+    if (rulesReady) { add('weekday_rules', rows.weekdayRules); add('date_overrides', rows.dateOverrides); }
+    ops.push({ kind: 'update', table: 'semesters', match: { id: semester.id }, patch: { name: rows.semesterName } });
+
+    commit(() => ({
+      semester: { id: semester.id, name: rows.semesterName },
+      subjects: rows.subjects as unknown as Subject[],
+      slots: rows.slots as unknown as TimetableSlot[],
+      logs: rows.logs as unknown as AttendanceLog[],
+      weekdayRules: rulesReady ? (rows.weekdayRules as unknown as WeekdayRule[]) : [],
+      dateOverrides: rulesReady ? (rows.dateOverrides as unknown as DateOverride[]) : [],
+      rulesReady,
+    }), ops);
+    return true;
+  };
+
+  // ------------------------------------------------------------- sign out
+  /** Sends what it can first, warns before discarding unsynced changes, then wipes this device's copy. */
+  const signOut = async () => {
+    if (outboxRef.current.length) await flush();
+    if (outboxRef.current.length &&
+      !window.confirm(`${outboxRef.current.length} change(s) have not synced yet and will be lost if you sign out. Sign out anyway?`)) {
+      return;
+    }
+    await writeChain.current;
+    readyRef.current = false;
+    await kvDeleteMany([cacheKey(userId), outboxKey(userId)]);
+    const r = await supabase.auth.signOut();
+    if (r.error) await supabase.auth.signOut({ scope: 'local' }); // offline: just forget the session here
   };
 
   return {
-    semester, subjects, slots, logs, loading, error, clearError: () => setError(null),
-    weekdayRules, dateOverrides, rulesReady, setWeekdayRule, setDateOverride,
-    addLogs, setStatus, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew,
+    semester: snap.semester, subjects: snap.subjects, slots: snap.slots, logs: snap.logs,
+    loading, error, clearError: () => setError(null),
+    weekdayRules: snap.weekdayRules, dateOverrides: snap.dateOverrides, rulesReady: snap.rulesReady,
+    setWeekdayRule, setDateOverride,
+    addLogs, setStatus, deleteLog, deleteLogs, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
+    sync: { online, pending, syncing, lastSynced, syncNow: () => sync(true) },
+    signOut,
   };
 }

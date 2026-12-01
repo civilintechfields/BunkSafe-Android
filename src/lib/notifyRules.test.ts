@@ -95,3 +95,44 @@ describe('native planning', () => {
       .toEqual({ '2026-11-29:reminder': true, '2026-12-01:alerts:x': true });
   });
 });
+
+describe('per-class reminders (with action buttons)', () => {
+  const mon = [
+    { id: 'm1', day_of_week: 1, start_time: '09:00', subject_id: 's' },
+    { id: 'm2', day_of_week: 1, start_time: '11:30:00', subject_id: 't' },
+  ];
+  const base = { subjects: [subj('s', 'DBMS'), subj('t', 'Maths')], slots: mon as never, weekdayRules: [], dateOverrides: [], logs: [] as AttendanceLog[] };
+  const cls = { ...on, reminder: false, alerts: false, classReminder: true, classLeadMin: 10 };
+  const sun = new Date(2026, 10, 29, 10, 0);        // Sun 29 Nov 2026 (next Monday = 30 Nov)
+  const classNotices = (p: ReturnType<typeof planNotifications>) => p.notices.filter((n) => n.tag === 'bunksafe-class');
+
+  it('is off by default', () => {
+    expect(classNotices(planNotifications(base, { ...on, alerts: false, reminder: false }, {}, sun))).toHaveLength(0);
+  });
+  it('schedules one notice per class, N minutes before, naming the subject and carrying the target', () => {
+    const n = classNotices(planNotifications(base, cls, {}, sun, 14));
+    expect(n).toHaveLength(2);                       // 2 classes on Mon 30 Nov (Mon 7 Dec is beyond the 7-day window)
+    expect(n[0].title).toBe('DBMS');
+    expect(n[0].at).toEqual(new Date(2026, 10, 30, 8, 50));
+    expect(n[1].at).toEqual(new Date(2026, 10, 30, 11, 20));
+    expect(n[0].target).toEqual({ date: '2026-11-30', slotId: 'm1', subjectId: 's' });
+    expect(new Set(n.map((x) => x.id)).size).toBe(2); // unique ids
+  });
+  it('lead of 0 fires at the start', () => {
+    const n = classNotices(planNotifications(base, { ...cls, classLeadMin: 0 }, {}, sun, 2));
+    expect(n[0].at).toEqual(new Date(2026, 10, 30, 9, 0));
+  });
+  it('skips classes that already started, are already marked, or are cancelled', () => {
+    const mon30 = new Date(2026, 10, 30, 9, 0);      // 09:00 class is underway, 11:30 is ahead
+    expect(classNotices(planNotifications(base, cls, {}, mon30, 1)).map((x) => x.target!.slotId)).toEqual(['m2']);
+    const marked = [{ id: 'x', subject_id: 't', date: '2026-11-30', status: 'present' } as AttendanceLog];
+    expect(classNotices(planNotifications({ ...base, logs: marked }, cls, {}, new Date(2026, 10, 30, 7, 0), 1)).map((x) => x.target!.slotId)).toEqual(['m1']);
+    const cancelled = [{ id: 'c', subject_id: 's', date: '2026-11-30', status: 'cancelled' } as AttendanceLog];
+    expect(classNotices(planNotifications({ ...base, logs: cancelled }, cls, {}, new Date(2026, 10, 30, 7, 0), 1)).map((x) => x.target!.slotId)).toEqual(['m2']);
+  });
+  it('only plans a week ahead and honours a day that follows another timetable', () => {
+    expect(classNotices(planNotifications(base, cls, {}, sun, 30))).toHaveLength(2);   // window is 29 Nov-5 Dec, so only Mon 30 Nov
+    const sat = classNotices(planNotifications({ ...base, dateOverrides: [{ id: 'o', on_date: '2026-12-05', follows_dow: 1 }] }, cls, {}, sun, 14));
+    expect(sat.some((x) => x.target!.date === '2026-12-05')).toBe(true);
+  });
+});
