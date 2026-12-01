@@ -1,9 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { AlertTriangle, LogOut, Monitor, Moon, Sun } from 'lucide-react';
-import type { Session } from '@supabase/supabase-js';
-import { supabase } from '../lib/supabase';
 import { useTheme, type ThemeMode } from '../lib/theme';
 import type { Data } from '../hooks/useAttendance';
+import DataTools from './DataTools';
 import { Modal, btnDanger, btnGhost, card, inputCls } from './ui';
 
 const PHRASE = 'NEW SEM';
@@ -13,7 +12,7 @@ const THEMES: { id: ThemeMode; label: string; Icon: typeof Sun }[] = [
   { id: 'system', label: 'System', Icon: Monitor },
 ];
 
-export default function Settings({ d, session, extra }: { d: Data; session: Session; extra?: ReactNode }) {
+export default function Settings({ d, email, extra }: { d: Data; email: string; extra?: ReactNode }) {
   const [open, setOpen] = useState(false);
   const { mode, setMode } = useTheme();
   return (
@@ -36,11 +35,13 @@ export default function Settings({ d, session, extra }: { d: Data; session: Sess
 
       {extra}
 
+      <DataTools d={d} />
+
       <div className={`${card} space-y-3`}>
         <h2 className="text-sm font-semibold">Account</h2>
-        <p className="text-sm text-muted">Signed in as <b className="text-fg">{session.user.email}</b></p>
+        <p className="text-sm text-muted">Signed in as <b className="text-fg">{email}</b></p>
         <p className="text-sm text-muted">Active semester: <b className="text-fg">{d.semester?.name}</b></p>
-        <button className={btnGhost} onClick={() => supabase.auth.signOut()}><LogOut size={16} /> Sign out</button>
+        <button className={btnGhost} onClick={() => void d.signOut()}><LogOut size={16} /> Sign out</button>
       </div>
 
       <div className="space-y-3 rounded-2xl border-2 border-rose-300 bg-rose-50 p-4 dark:border-rose-500/40 dark:bg-rose-500/10">

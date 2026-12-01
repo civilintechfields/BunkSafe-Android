@@ -17,8 +17,14 @@ export interface NotifyPrefs {
   reminderTime: string;
   /** Low attendance / FOS alerts. */
   alerts: boolean;
+  /** Android: one notification per class, with Present / Absent / Cancelled buttons. */
+  classReminder: boolean;
+  /** Minutes before the class starts (0 = at the start). */
+  classLeadMin: number;
 }
-export const DEFAULT_PREFS: NotifyPrefs = { enabled: false, reminder: true, reminderTime: '20:00', alerts: true };
+export const DEFAULT_PREFS: NotifyPrefs = {
+  enabled: false, reminder: true, reminderTime: '20:00', alerts: true, classReminder: false, classLeadMin: 10,
+};
 
 /** Alert once a subject is within this many % points ABOVE its FOS target (min 75 + FOS 5 -> alert at <= 81%). */
 export const NEAR_FOS_MARGIN = 1;
@@ -145,7 +151,13 @@ export function pruneSent(sent: Record<string, true>, now: Date = new Date()): R
 // Native (Android) planning: the OS fires the notifications, so we schedule ahead.
 // ---------------------------------------------------------------------------
 export const ALERT_HOUR = 8;
-export interface PlannedNotice { id: number; at: Date; title: string; body: string; tag: string }
+/** Which class a per-class notification is about; handed back when a button is tapped. */
+export interface ClassTarget { date: string; slotId: string; subjectId: string }
+export interface PlannedNotice { id: number; at: Date; title: string; body: string; tag: string; target?: ClassTarget }
+
+/** Per-class reminders are planned this many days ahead (Android limits how many alarms an app may hold). */
+export const CLASS_DAYS = 7;
+export const CLASS_ID_BASE = 100_000;
 export interface Plan { notices: PlannedNotice[]; markSent: string[] }
 
 const atTime = (iso: string, minutes: number): Date => {
@@ -176,6 +188,29 @@ export function planNotifications(
       const c = dayCounts(iso, input);
       if (i === 0 ? c.unmarked === 0 : c.total === 0) continue;
       notices.push({ id: 1000 + i, at, tag: 'bunksafe-reminder', title: 'BunkSafe', body: REMINDER_BODY });
+    }
+  }
+
+  if (prefs.classReminder) {
+    const lead = Number.isFinite(prefs.classLeadMin) ? Math.max(0, Math.round(prefs.classLeadMin)) : 10;
+    const names = new Map(input.subjects.map((x) => [x.id, x.name]));
+    for (let i = 0; i < Math.min(horizonDays, CLASS_DAYS); i++) {
+      const iso = toISODate(addDays(now, i));
+      const f = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
+      const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs,
+        f.follows === null ? {} : { followDayOverrides: { [iso]: f.follows } });
+      sch.entries.forEach((e, idx) => {
+        // only classes from the timetable that are still unmarked; a marked or cancelled class needs no nudge
+        if (idx >= 100 || e.source !== 'TIMETABLE' || !e.slotId || !e.startTime || e.isCancelled || e.status !== 'unmarked') return;
+        const at = atTime(iso, minutesOf(e.startTime) - lead);
+        if (at.getTime() <= now.getTime()) return;
+        notices.push({
+          id: CLASS_ID_BASE + i * 100 + idx, at, tag: 'bunksafe-class',
+          title: names.get(e.subjectId) ?? 'Class',
+          body: `Class at ${e.startTime}. Mark your attendance:`,
+          target: { date: iso, slotId: e.slotId, subjectId: e.subjectId },
+        });
+      });
     }
   }
 

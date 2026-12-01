@@ -1,37 +1,77 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import type { Session } from '@supabase/supabase-js';
 import {
-  BarChart3, CalendarCheck, CalendarDays, Eye, EyeOff, Loader2, ShieldCheck, Settings as Cog, X,
+  BarChart3, CalendarCheck, CalendarDays, CalendarRange, Eye, EyeOff, Loader2, ShieldCheck, Settings as Cog, X,
 } from 'lucide-react';
 import { supabase } from './lib/supabase';
 import { useAttendance } from './hooks/useAttendance';
 import Today from './components/Today';
 import Analytics from './components/Analytics';
+import Register from './components/Register';
 import Manager from './components/Manager';
 import Settings from './components/Settings';
 import { ThemeToggle, btnPrimary, card, inputCls } from './components/ui';
 import NotificationSettings, { NotifyWelcome } from './components/NotificationSettings';
 import { useNotifier } from './hooks/useNotifier';
+import { useNotificationActions } from './hooks/useNotificationActions';
 import { UpdateBanner, usePwaUpdate } from './lib/pwa';
+import { OfflineBanner, SyncBadge, SyncCard } from './components/SyncStatus';
 
-type Tab = 'today' | 'analytics' | 'timetable' | 'settings';
+type Tab = 'today' | 'register' | 'analytics' | 'timetable' | 'settings';
 const TABS = [
   { id: 'today', label: 'Today', Icon: CalendarCheck },
+  { id: 'register', label: 'Register', Icon: CalendarRange },
   { id: 'analytics', label: 'Analytics', Icon: BarChart3 },
   { id: 'timetable', label: 'Timetable', Icon: CalendarDays },
   { id: 'settings', label: 'Settings', Icon: Cog },
 ] as const;
 
+/** Who is signed in. Remembered on the device so the app can open with no network (token refresh needs one). */
+interface Identity { id: string; email: string }
+const IDENTITY_KEY = 'bunksafe-identity';
+const readIdentity = (): Identity | null => {
+  try {
+    const v = JSON.parse(localStorage.getItem(IDENTITY_KEY) ?? 'null');
+    return v && typeof v.id === 'string' ? { id: v.id, email: String(v.email ?? '') } : null;
+  } catch { return null; }
+};
+const writeIdentity = (i: Identity | null) => {
+  try { if (i) localStorage.setItem(IDENTITY_KEY, JSON.stringify(i)); else localStorage.removeItem(IDENTITY_KEY); } catch { /* ignore */ }
+};
+const toIdentity = (s: Session): Identity => ({ id: s.user.id, email: s.user.email ?? '' });
+const AUTH_TIMEOUT_MS = 4000;
+
 export default function App() {
-  const [session, setSession] = useState<Session | null | undefined>(undefined);
+  const [user, setUser] = useState<Identity | null | undefined>(undefined);
   useEffect(() => {
-    supabase.auth.getSession().then(({ data }) => setSession(data.session));
-    const { data } = supabase.auth.onAuthStateChange((_e, s) => setSession(s));
-    return () => data.subscription.unsubscribe();
+    let alive = true;
+    (async () => {
+      const cached = readIdentity();
+      const timeout = new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), AUTH_TIMEOUT_MS));
+      const res = await Promise.race([supabase.auth.getSession(), timeout]);
+      if (!alive) return;
+      if (res !== 'timeout' && res.data.session) {
+        const id = toIdentity(res.data.session);
+        writeIdentity(id);
+        setUser(id);
+        return;
+      }
+      // No usable session. If that is only because we cannot reach the server (an expired token cannot be
+      // refreshed offline), keep the user in using the remembered identity instead of showing the login.
+      const unreachable = res === 'timeout' || !navigator.onLine || res.error?.name === 'AuthRetryableFetchError';
+      if (cached && unreachable) { setUser(cached); return; }
+      writeIdentity(null);
+      setUser(null);
+    })();
+    const { data } = supabase.auth.onAuthStateChange((event, s) => {
+      if (s) { const id = toIdentity(s); writeIdentity(id); setUser(id); }
+      else if (event === 'SIGNED_OUT') { writeIdentity(null); setUser(null); }
+    });
+    return () => { alive = false; data.subscription.unsubscribe(); };
   }, []);
 
-  if (session === undefined) return <Center><Loader2 className="animate-spin text-brand" /></Center>;
-  return session ? <Dashboard session={session} /> : <Auth />;
+  if (user === undefined) return <Center><Loader2 className="animate-spin text-brand" /></Center>;
+  return user ? <Dashboard key={user.id} user={user} /> : <Auth />;
 }
 
 function Logo({ size = 32 }: { size?: number }) {
@@ -45,10 +85,11 @@ function Logo({ size = 32 }: { size?: number }) {
   );
 }
 
-function Dashboard({ session }: { session: Session }) {
+function Dashboard({ user }: { user: Identity }) {
   const [tab, setTab] = useState<Tab>('today');
-  const d = useAttendance(session.user.id);
+  const d = useAttendance(user.id);
   const notifier = useNotifier(d);
+  const noticeActions = useNotificationActions(d);
   const pwa = usePwaUpdate();
   const [welcomeGone, setWelcomeGone] = useState(() => {
     try { return localStorage.getItem('bunksafe-notify-welcome') === '1'; } catch { return false; }
@@ -89,9 +130,21 @@ function Dashboard({ session }: { session: Session }) {
             })}
           </nav>
 
-          <ThemeToggle />
+          <div className="flex items-center gap-2">
+            <SyncBadge d={d} />
+            <ThemeToggle />
+          </div>
         </div>
       </header>
+
+      <OfflineBanner d={d} />
+
+      {noticeActions.notice && (
+        <div role="status" className="mx-auto mt-3 flex max-w-5xl items-start justify-between gap-2 rounded-xl bg-emerald-100 p-3 text-sm text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200 sm:mx-4 lg:mx-auto">
+          <span>{noticeActions.notice}</span>
+          <button onClick={noticeActions.dismiss} aria-label="Dismiss"><X size={16} /></button>
+        </div>
+      )}
 
       {d.error && (
         <div role="alert" className="mx-auto mt-3 flex max-w-5xl items-start justify-between gap-2 rounded-xl bg-rose-100 p-3 text-sm text-rose-800 dark:bg-rose-500/15 dark:text-rose-300 sm:mx-4 lg:mx-auto">
@@ -105,14 +158,25 @@ function Dashboard({ session }: { session: Session }) {
       <main className="mx-auto max-w-5xl px-4 py-5">
         {d.loading ? (
           <Center><Loader2 className="animate-spin text-brand" /></Center>
+        ) : !d.semester ? (
+          <Center>
+            <div className="max-w-xs space-y-3 text-center">
+              <p className="font-semibold">{d.sync.online ? 'Could not load your data' : "You're offline"}</p>
+              <p className="text-sm text-muted">
+                BunkSafe needs to download your data once. Connect to the internet and try again; after that it works offline.
+              </p>
+              <button className={btnPrimary} onClick={() => void d.sync.syncNow()}>Try again</button>
+            </div>
+          </Center>
         ) : (
           <div key={tab} className="anim-rise">
             {tab === 'today' && <Today d={d} goTo={setTab} />}
+            {tab === 'register' && <Register d={d} />}
             {tab === 'analytics' && <Analytics d={d} />}
             {tab === 'timetable' && <Manager d={d} />}
             {tab === 'settings' && (
-              <Settings d={d} session={session}
-                extra={<NotificationSettings n={notifier} onCheckUpdate={checkUpdate} checking={pwa.checking} />} />
+              <Settings d={d} email={user.email}
+                extra={<><SyncCard d={d} /><NotificationSettings n={notifier} onCheckUpdate={checkUpdate} checking={pwa.checking} /></>} />
             )}
           </div>
         )}
@@ -122,7 +186,7 @@ function Dashboard({ session }: { session: Session }) {
 
       {/* mobile bottom bar */}
       <nav className="fixed inset-x-0 bottom-0 z-10 px-3 pb-[max(0.5rem,env(safe-area-inset-bottom))] md:hidden" aria-label="Sections">
-        <div className="mx-auto grid max-w-md grid-cols-4 rounded-2xl border border-line bg-surface/90 p-1.5 shadow-xl shadow-black/20 backdrop-blur-lg">
+        <div className="mx-auto grid max-w-md grid-cols-5 rounded-2xl border border-line bg-surface/90 p-1.5 shadow-xl shadow-black/20 backdrop-blur-lg">
           {TABS.map(({ id, label, Icon }) => {
             const on = tab === id;
             return (
