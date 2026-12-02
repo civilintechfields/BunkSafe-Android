@@ -167,6 +167,11 @@ export interface ScheduleOptions {
    * e.g. { '2026-11-28': 1 } = "this Saturday runs the Monday timetable".
    */
   followDayOverrides?: Readonly<Record<string, number>>;
+  /**
+   * Timetable slots that something other than a subject took over on this date (a custom event such
+   * as a seminar). They are left out of the schedule completely, so they are never "unmarked".
+   */
+  skipSlotIds?: ReadonlyArray<string>;
 }
 
 // ===========================================================================
@@ -390,10 +395,11 @@ const normalizeTime = (t: string): string => t.slice(0, 5);
  *    timetable). dayType = 'EXTRA_WORKING_DAY'. Leftover logs appear as
  *    source = 'OVERRIDE' entries.
  *  - SWAPPED SUBJECT: if the log carries `slot_id` of a slot but a different
- *    `subject_id`, the entry shows the new subject, with `isSwapped` = true and
- *    `originalSubjectId` set. WITHOUT slot_id: log 'cancelled' for the original
- *    subject and a log (is_override = true) for the substitute; the substitute
- *    shows up as an OVERRIDE entry after the timetable slots.
+ *    `subject_id`, the entry shows the new subject IN THAT SLOT, with `isSwapped` = true and
+ *    `originalSubjectId` set. This is what the app writes when you replace a class.
+ *    LEGACY (no slot_id): a 'cancelled' log for the original subject plus a log
+ *    (is_override = true) for the substitute; the substitute shows up as an
+ *    OVERRIDE entry after the timetable slots.
  *
  * Log -> slot matching, in order: (1) log.slot_id === slot.id,
  * (2) same subject without slot_id, non-override first, (3) same subject
@@ -421,8 +427,9 @@ export function getDailyScheduleWithOverrides(
   const dayOfWeek = followsOtherDay ? (followRaw as number) : weekdayOf(iso);
   const declaredHoliday = options.holidays?.includes(iso) ?? false;
 
+  const skip = new Set(options.skipSlotIds ?? []);
   const slots = weeklyTimetable
-    .filter((s) => s.day_of_week === dayOfWeek)
+    .filter((s) => s.day_of_week === dayOfWeek && !skip.has(s.id))
     .slice()
     .sort(
       (a, b) =>

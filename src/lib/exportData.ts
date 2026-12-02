@@ -7,6 +7,7 @@ import {
   type AttendanceLog, type AttendanceStatus, type SubjectCategory, type TimetableSlot,
 } from './attendanceEngine';
 import { DAY_NAMES, resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
+import { dayOptions, kindLabel, type CustomEvent } from './customEvents';
 
 export interface ExportSubject {
   id: string; name: string; category: SubjectCategory;
@@ -19,6 +20,8 @@ export interface ExportInput {
   logs: ReadonlyArray<AttendanceLog>;
   weekdayRules: ReadonlyArray<WeekdayRule>;
   dateOverrides: ReadonlyArray<DateOverride>;
+  /** Custom events (seminar, sports...). They appear in the register but never in any percentage. */
+  events?: ReadonlyArray<CustomEvent>;
 }
 
 export const STATUS_LABEL: Record<AttendanceStatus, string> = {
@@ -34,27 +37,43 @@ export interface RecordRow {
   status: string; extra: boolean; notes: string;
 }
 
-/** Every logged class, oldest first, with the slot time it belongs to (or "" for an extra class). */
+/** Every logged class and custom event, oldest first, with the slot time it belongs to (or "" for an extra one). */
 export function recordRows(input: ExportInput): RecordRow[] {
   const subj = new Map(input.subjects.map((s) => [s.id, s]));
+  const events = input.events ?? [];
   const byDate = new Map<string, AttendanceLog[]>();
   for (const l of input.logs) {
     const k = l.date.slice(0, 10);
     const a = byDate.get(k);
     if (a) a.push(l); else byDate.set(k, [l]);
   }
+  for (const ev of events) {
+    const k = ev.date.slice(0, 10);
+    if (!byDate.has(k)) byDate.set(k, []);
+  }
+  const weekdayOf = (date: string) =>
+    DAY_NAMES[new Date(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)).getDay()];
   const rows: RecordRow[] = [];
   for (const date of [...byDate.keys()].sort()) {
     const f = resolveFollow(date, input.weekdayRules, input.dateOverrides);
-    const sch = getDailyScheduleWithOverrides(date, input.slots, byDate.get(date)!,
-      f.follows === null ? {} : { followDayOverrides: { [date]: f.follows } });
+    const sch = getDailyScheduleWithOverrides(date, input.slots, byDate.get(date)!, dayOptions(date, f, events));
     for (const e of sch.entries) {
       if (!e.log) continue;
       const s = subj.get(e.subjectId);
       rows.push({
-        date, weekday: DAY_NAMES[new Date(+date.slice(0, 4), +date.slice(5, 7) - 1, +date.slice(8, 10)).getDay()],
+        date, weekday: weekdayOf(date),
         time: e.startTime ?? '', subject: s?.name ?? 'Unknown subject', category: s?.category ?? '',
         status: STATUS_LABEL[e.log.status], extra: e.source === 'OVERRIDE', notes: e.log.notes ?? '',
+      });
+    }
+    for (const ev of events) {
+      if (ev.date.slice(0, 10) !== date) continue;
+      const slot = ev.slot_id ? input.slots.find((x) => x.id === ev.slot_id) : undefined;
+      rows.push({
+        date, weekday: weekdayOf(date),
+        time: (slot ? slot.start_time : ev.start_time ?? '').slice(0, 5), subject: ev.title,
+        category: `Event: ${kindLabel(ev.kind)}`, status: ev.status === 'present' ? 'Present' : 'Absent',
+        extra: !slot, notes: ev.notes ?? '',
       });
     }
   }

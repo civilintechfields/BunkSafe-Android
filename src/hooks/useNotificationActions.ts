@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDailyScheduleWithOverrides } from '../lib/attendanceEngine';
 import { resolveFollow } from '../lib/dayRules';
+import { dayOptions } from '../lib/customEvents';
 import { listenClassActions, type ClassAction } from '../lib/notify';
 import type { Data } from './useAttendance';
 
@@ -23,8 +24,7 @@ export function useNotificationActions(d: Data) {
     while (queue.current.length) {
       const a = queue.current.shift()!;
       const f = resolveFollow(a.date, cur.weekdayRules, cur.dateOverrides);
-      const sch = getDailyScheduleWithOverrides(a.date, cur.slots, cur.logs,
-        f.follows === null ? {} : { followDayOverrides: { [a.date]: f.follows } });
+      const sch = getDailyScheduleWithOverrides(a.date, cur.slots, cur.logs, dayOptions(a.date, f, cur.events));
       const entry = sch.entries.find((e) => e.slotId === a.slotId);
       const name = cur.subjects.find((s) => s.id === a.subjectId)?.name ?? 'That class';
       if (!entry) { setNotice(`${name} is no longer in your timetable, so nothing was marked.`); continue; }

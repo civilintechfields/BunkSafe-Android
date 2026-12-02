@@ -28,8 +28,8 @@ export default function LeavePlanner({ d, onClose }: { d: Data; onClose: () => v
 
   const dates = useMemo(() => ranges.flatMap((r) => expandRange(r.from, r.to)), [ranges]);
   const input = useMemo(() => ({
-    subjects: d.subjects, slots: d.slots, logs: d.logs, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
-  }), [d.subjects, d.slots, d.logs, d.weekdayRules, d.dateOverrides]);
+    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
+  }), [d.subjects, d.slots, d.logs, d.events, d.weekdayRules, d.dateOverrides]);
   const plan = useMemo(() => (dates.length ? planLeave(input, dates, mode) : null), [input, dates, mode]);
 
   const add = () => {

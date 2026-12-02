@@ -30,8 +30,8 @@ export function useNotifier(d: Data) {
   useEffect(() => { void getPermission().then((p) => { setPerm(p); setPermLoaded(true); }); }, []);
 
   const input: SnapshotInput = useMemo(() => ({
-    subjects: d.subjects, slots: d.slots, logs: d.logs, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
-  }), [d.subjects, d.slots, d.logs, d.weekdayRules, d.dateOverrides]);
+    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
+  }), [d.subjects, d.slots, d.logs, d.events, d.weekdayRules, d.dateOverrides]);
   const inputRef = useRef(input);
   inputRef.current = input;
 

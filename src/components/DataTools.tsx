@@ -19,8 +19,8 @@ export default function DataTools({ d }: { d: Data }) {
 
   const input: ExportInput = useMemo(() => ({
     semesterName: d.semester?.name ?? 'Semester',
-    subjects: d.subjects, slots: d.slots, logs: d.logs, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
-  }), [d.semester, d.subjects, d.slots, d.logs, d.weekdayRules, d.dateOverrides]);
+    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
+  }), [d.semester, d.subjects, d.slots, d.logs, d.events, d.weekdayRules, d.dateOverrides]);
   const stamp = toISODate(new Date());
   const base = `BunkSafe-${slug(input.semesterName)}`;
 
@@ -146,7 +146,7 @@ function RestoreModal({ data, d, onClose, onDone }: {
           <b>{data.semester.name}</b> <span className="text-muted">(saved {when})</span>
         </p>
         <ul className="grid grid-cols-2 gap-2 text-sm">
-          {[['Subjects', data.subjects.length], ['Timetable slots', data.slots.length], ['Attendance records', data.logs.length], ['Day rules', data.weekdayRules.length + data.dateOverrides.length]].map(([k, v]) => (
+          {[['Subjects', data.subjects.length], ['Timetable slots', data.slots.length], ['Attendance records', data.logs.length], ['Events', data.events.length], ['Day rules', data.weekdayRules.length + data.dateOverrides.length]].map(([k, v]) => (
             <li key={k as string} className="rounded-xl border border-line bg-subtle p-2.5"><span className="block text-xs text-muted">{k}</span><b className="tabular-nums">{v}</b></li>
           ))}
         </ul>

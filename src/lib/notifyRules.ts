@@ -7,6 +7,7 @@ import {
   type AttendanceLog, type SubjectConfig, type TimetableSlot,
 } from './attendanceEngine';
 import { resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
+import { dayOptions, type CustomEvent } from './customEvents';
 
 export interface NotifyPrefs {
   /** Master switch (also requires browser permission = granted). */
@@ -50,15 +51,14 @@ export interface SnapshotInput {
   logs: ReadonlyArray<AttendanceLog>;
   weekdayRules: ReadonlyArray<WeekdayRule>;
   dateOverrides: ReadonlyArray<DateOverride>;
+  /** Custom events: a slot an event took over is not a class you still have to mark. */
+  events?: ReadonlyArray<CustomEvent>;
 }
 
 /** Scheduled (non-cancelled) vs unmarked classes for one calendar day, honouring swapped days and working Saturdays. */
 export function dayCounts(iso: string, input: SnapshotInput): { total: number; unmarked: number } {
   const follow = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-  const schedule = getDailyScheduleWithOverrides(
-    iso, input.slots, input.logs,
-    follow.follows === null ? {} : { followDayOverrides: { [iso]: follow.follows } },
-  );
+  const schedule = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, follow, input.events));
   const live = schedule.entries.filter((e) => !e.isCancelled);
   return { total: live.length, unmarked: live.filter((e) => e.status === 'unmarked').length };
 }
@@ -197,8 +197,7 @@ export function planNotifications(
     for (let i = 0; i < Math.min(horizonDays, CLASS_DAYS); i++) {
       const iso = toISODate(addDays(now, i));
       const f = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-      const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs,
-        f.follows === null ? {} : { followDayOverrides: { [iso]: f.follows } });
+      const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events));
       sch.entries.forEach((e, idx) => {
         // only classes from the timetable that are still unmarked; a marked or cancelled class needs no nudge
         if (idx >= 100 || e.source !== 'TIMETABLE' || !e.slotId || !e.startTime || e.isCancelled || e.status !== 'unmarked') return;

@@ -64,6 +64,61 @@ describe('remapBackup', () => {
   });
 });
 
+describe('slot links and events', () => {
+  const withEvents = {
+    ...src,
+    logs: [...src.logs, { subject_id: 's2', date: '2026-11-04', status: 'present' as const, is_override: true, slot_id: 'a' }],
+    events: [
+      { date: '2026-11-05', title: 'Tata Steel visit', kind: 'visit' as const, status: 'present' as const, slot_id: 'b', start_time: null, notes: 'bus at 8' },
+      { date: '2026-11-06', title: 'Sports', kind: 'sports' as const, status: 'absent' as const, start_time: '15:00:00' },
+    ],
+  };
+
+  it('round-trips slot_id on records and events', () => {
+    const r = parseBackup(JSON.stringify(buildBackup(withEvents)));
+    if (!r.ok) throw new Error(r.error);
+    expect(r.data.logs[2]).toMatchObject({ slot_id: 'a', is_override: true });
+    expect(r.data.logs[0].slot_id).toBeNull();
+    expect(r.data.events).toHaveLength(2);
+    expect(r.data.events[0]).toMatchObject({ title: 'Tata Steel visit', kind: 'visit', slot_id: 'b', notes: 'bus at 8' });
+    expect(r.data.events[1]).toMatchObject({ status: 'absent', start_time: '15:00', slot_id: null });
+  });
+
+  it('still reads old backups that have no events or slot links', () => {
+    const old = buildBackup(src) as unknown as Record<string, unknown>;
+    delete old.events;
+    const r = parseBackup(JSON.stringify(old));
+    expect(r.ok && r.data.events).toEqual([]);
+  });
+
+  it('drops a slot link that points at a slot the backup does not have', () => {
+    const b = buildBackup(withEvents);
+    b.logs[2].slot_id = 'nope';
+    const r = parseBackup(JSON.stringify(b));
+    expect(r.ok && r.data.logs[2].slot_id).toBeNull();
+  });
+
+  it('rejects an invalid event instead of guessing', () => {
+    const b = buildBackup(withEvents);
+    expect(parseBackup(JSON.stringify({ ...b, events: [{ ...b.events[0], kind: 'party' }] })).ok).toBe(false);
+    expect(parseBackup(JSON.stringify({ ...b, events: [{ ...b.events[0], status: 'cancelled' }] })).ok).toBe(false);
+    expect(parseBackup(JSON.stringify({ ...b, events: 'x' })).ok).toBe(false);
+  });
+
+  it('remap rewires slot ids to the new slot rows', () => {
+    const r = parseBackup(JSON.stringify(buildBackup(withEvents)));
+    if (!r.ok) throw new Error('parse');
+    let n = 0;
+    const rows = remapBackup(r.data, { semesterId: 'SEM', userId: 'U', newId: () => `id${++n}` });
+    const slotA = rows.slots[0].id;
+    const slotB = rows.slots[1].id;
+    expect(rows.logs[2].slot_id).toBe(slotA);
+    expect(rows.logs[0].slot_id).toBeNull();
+    expect(rows.events[0]).toMatchObject({ semester_id: 'SEM', slot_id: slotB, title: 'Tata Steel visit' });
+    expect(rows.events[1].slot_id).toBeNull();
+  });
+});
+
 describe('helpers', () => {
   it('chunks', () => expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]));
   it('uuid v4', () => expect(uuid()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
