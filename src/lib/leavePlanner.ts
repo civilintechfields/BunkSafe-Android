@@ -8,6 +8,7 @@ import {
   type AttendanceLog, type SubjectStats,
 } from './attendanceEngine';
 import { resolveFollow } from './dayRules';
+import { dayOptions } from './customEvents';
 import type { SnapshotInput } from './notifyRules';
 
 /** absent = you skip. od = you are on duty and the college approves it (counts as attended). */
@@ -43,8 +44,7 @@ export function expandRange(from: string, to: string, cap = 400): string[] {
 /** The not-yet-marked, not-cancelled classes on one date, as the logs they would become. */
 function plannedLogs(input: SnapshotInput, iso: string, mode: LeaveMode): AttendanceLog[] {
   const f = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-  const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs,
-    f.follows === null ? {} : { followDayOverrides: { [iso]: f.follows } });
+  const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events));
   return sch.entries
     .filter((e) => e.status === 'unmarked' && !e.isCancelled)
     .map((e) => ({ subject_id: e.subjectId, date: iso, status: mode === 'od' ? 'present' : 'absent' }));

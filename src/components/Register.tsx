@@ -10,6 +10,7 @@ import {
 } from '../lib/attendanceEngine';
 import type { Data } from '../hooks/useAttendance';
 import { WEEK_ORDER, resolveFollow } from '../lib/dayRules';
+import { dayOptions, eventsOn, summarizeEvents, type CustomEvent } from '../lib/customEvents';
 import { DayEditor, longDate } from './DayParts';
 import LeavePlanner from './LeavePlanner';
 import { SectionCard, btnGhost, card } from './ui';
@@ -61,13 +62,13 @@ export default function Register({ d }: { d: Data }) {
   const startIso = useMemo(() => {
     let min = todayIso;
     for (const k of logsByDate.keys()) if (k < min) min = k;
+    for (const e of d.events) if (e.date.slice(0, 10) < min) min = e.date.slice(0, 10);
     return min;
-  }, [logsByDate, todayIso]);
+  }, [logsByDate, d.events, todayIso]);
 
   const scheduleOf = (iso: string): DailySchedule => {
     const f = resolveFollow(iso, d.weekdayRules, d.dateOverrides);
-    return getDailyScheduleWithOverrides(iso, d.slots, logsByDate.get(iso) ?? [],
-      f.follows === null ? {} : { followDayOverrides: { [iso]: f.follows } });
+    return getDailyScheduleWithOverrides(iso, d.slots, logsByDate.get(iso) ?? [], dayOptions(iso, f, d.events));
   };
 
   // ---- the visible month
@@ -75,28 +76,30 @@ export default function Register({ d }: { d: Data }) {
     const first = new Date(view.y, view.m, 1);
     const lead = (first.getDay() + 6) % 7; // Monday first
     const days = new Date(view.y, view.m + 1, 0).getDate();
-    const out: (null | { iso: string; day: number; sch: DailySchedule; needs: boolean })[] = Array(lead).fill(null);
+    const out: (null | { iso: string; day: number; sch: DailySchedule; evs: CustomEvent[]; needs: boolean })[] = Array(lead).fill(null);
     for (let day = 1; day <= days; day++) {
       const iso = toISODate(new Date(view.y, view.m, day));
       const sch = scheduleOf(iso);
       const needs = iso <= todayIso && iso >= startIso && sch.entries.some((e) => e.status === 'unmarked' && !e.isCancelled);
-      out.push({ iso, day, sch, needs });
+      out.push({ iso, day, sch, evs: eventsOn(d.events, iso), needs });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, d.slots, d.weekdayRules, d.dateOverrides, logsByDate, startIso, todayIso]);
+  }, [view, d.slots, d.weekdayRules, d.dateOverrides, d.events, logsByDate, startIso, todayIso]);
 
   const month = useMemo(() => {
     const c = { present: 0, absent: 0, od_pending: 0, cancelled: 0, unmarked: 0 };
     let firstNeeds: string | null = null;
+    const evs: CustomEvent[] = [];
     for (const cell of cells) {
       if (!cell) continue;
+      evs.push(...cell.evs);
       if (cell.needs && !firstNeeds) firstNeeds = cell.iso;
       for (const e of cell.sch.entries) {
         if (e.status === 'unmarked') { if (cell.needs) c.unmarked++; } else c[e.status]++;
       }
     }
-    return { ...c, firstNeeds };
+    return { ...c, firstNeeds, events: summarizeEvents(evs) };
   }, [cells]);
 
   // ---- month chips across the whole semester
@@ -191,6 +194,7 @@ export default function Register({ d }: { d: Data }) {
               <span className="tabular-nums">{c.day}</span>
               <span className="flex flex-wrap justify-center gap-0.5">
                 {c.sch.entries.slice(0, 8).map((e) => <i key={e.key} className={`block h-1.5 w-1.5 rounded-full ${DOT[e.status]}`} />)}
+                {c.evs.slice(0, 4).map((e) => <i key={e.id} className={`block h-1.5 w-1.5 rounded-[2px] ${DOT[e.status]}`} />)}
               </span>
             </button>
           ))}
@@ -199,6 +203,7 @@ export default function Register({ d }: { d: Data }) {
         <ul className="mt-3 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
           {LEGEND.map(([k, label]) => <li key={k} className="flex items-center gap-1"><i className={`block h-2 w-2 rounded-full ${DOT[k]}`} />{label}</li>)}
           <li className="flex items-center gap-1"><i className="block h-2 w-2 rounded-sm border border-amber-400/70 bg-amber-100" />Needs marking</li>
+          <li className="flex items-center gap-1"><i className="block h-2 w-2 rounded-[2px] bg-violet-500" />Square = event</li>
         </ul>
 
         <div className={`${card} mt-3 flex flex-wrap items-center justify-between gap-2 !p-3 text-xs`}>
@@ -206,6 +211,7 @@ export default function Register({ d }: { d: Data }) {
             This month: <b className="text-emerald-600 dark:text-emerald-400">{month.present} present</b> ·{' '}
             <b className="text-rose-600 dark:text-rose-400">{month.absent} absent</b> · {month.od_pending} OD · {month.cancelled} cancelled
             {month.unmarked ? <> · <b className="text-amber-600 dark:text-amber-400">{month.unmarked} unmarked</b></> : null}
+            {month.events.total ? <> · {month.events.total} event{month.events.total > 1 ? 's' : ''} ({month.events.present} attended)</> : null}
           </span>
           {month.firstNeeds && (
             <button className={`${btnGhost} !px-2.5 !py-1.5 text-xs`} onClick={() => pick(month.firstNeeds!)}>Go to first unmarked day</button>

@@ -8,6 +8,7 @@ import type {
   TimetableSlot,
 } from '../lib/attendanceEngine';
 import type { DateOverride, WeekdayRule } from '../lib/dayRules';
+import { normalizeEvent, type CustomEvent, type EventStatus, type NewEvent } from '../lib/customEvents';
 import { cacheKey, kvDeleteMany, kvGetMany, kvSetMany, outboxKey } from '../lib/offlineStore';
 import { chunk, remapBackup, type BackupData } from '../lib/backup';
 import { isRetryable, newId, runOp, type NewOp, type Op, type OpResult } from '../lib/offlineSync';
@@ -24,7 +25,7 @@ export interface Subject {
 export type SubjectInput = Omit<Subject, 'id' | 'semester_id'>;
 export interface Semester { id: string; name: string }
 export type NewLog = Pick<AttendanceLog, 'subject_id' | 'date' | 'status'> &
-  Partial<Pick<AttendanceLog, 'is_override' | 'notes'>>;
+  Partial<Pick<AttendanceLog, 'is_override' | 'notes' | 'slot_id'>>;
 export type Data = ReturnType<typeof useAttendance>;
 export interface ImportInput {
   subjects: { name: string; category: SubjectCategory }[];
@@ -44,9 +45,14 @@ interface Snap {
   dateOverrides: DateOverride[];
   /** false until the day-rules SQL migration has been run (the app works without it). */
   rulesReady: boolean;
+  /** Custom events (seminar, sports...). Never counted in any percentage. */
+  events: CustomEvent[];
+  /** false until migration 003 (replace-a-class + custom events) has been run; the app works without it. */
+  eventsReady: boolean;
 }
 const EMPTY: Snap = {
   semester: null, subjects: [], slots: [], logs: [], weekdayRules: [], dateOverrides: [], rulesReady: true,
+  events: [], eventsReady: true,
 };
 
 const PULL_EVERY_MS = 60_000;
@@ -75,12 +81,13 @@ async function fetchAll(userId: string): Promise<Fetched> {
     semId = c.data.id as string;
   }
 
-  const [sem, sub, sl, wr, dov] = await Promise.all([
+  const [sem, sub, sl, wr, dov, ev] = await Promise.all([
     supabase.from('semesters').select('id,name').eq('id', semId).single(),
     supabase.from('subjects').select('*').eq('semester_id', semId).order('name'),
     supabase.from('timetable_slots').select('*').eq('semester_id', semId),
     supabase.from('weekday_rules').select('*').eq('semester_id', semId),
     supabase.from('date_overrides').select('*').eq('semester_id', semId),
+    supabase.from('custom_events').select('*').eq('semester_id', semId),
   ]);
   const bad = [sem, sub, sl].find((r) => r.error);
   if (bad?.error) return fail(bad.error, bad.status);
@@ -107,6 +114,9 @@ async function fetchAll(userId: string): Promise<Fetched> {
   const ruleErr = wr.error ?? dov.error;
   if (ruleErr && !isMissingTable(ruleErr)) return fail(ruleErr, (wr.error ? wr.status : dov.status));
 
+  // Events are optional too: without migration 003 the table is missing and the feature stays off.
+  if (ev.error && !isMissingTable(ev.error)) return fail(ev.error, ev.status);
+
   return {
     ok: true,
     snap: {
@@ -117,6 +127,8 @@ async function fetchAll(userId: string): Promise<Fetched> {
       weekdayRules: ruleErr ? [] : (wr.data as WeekdayRule[]),
       dateOverrides: ruleErr ? [] : (dov.data as DateOverride[]),
       rulesReady: !ruleErr,
+      events: ev.error ? [] : (ev.data as Record<string, unknown>[]).map(normalizeEvent),
+      eventsReady: !ev.error,
     },
   };
 }
@@ -310,6 +322,47 @@ export function useAttendance(userId: string) {
   };
   const deleteLog = (id: string) => deleteLogs([id]);
 
+  /**
+   * Puts `subjectId` INTO the timetable slot of `entry` (a substitute teacher / swapped lecture).
+   * The slot keeps one record, now for the new subject: the original is not cancelled and the
+   * substitute is not an "extra" class. Reuses the slot's existing record if it already has one.
+   */
+  const replaceSlot = async (
+    entry: ScheduleEntry, date: string, subjectId: string, status: AttendanceStatus, notes: string | null,
+  ): Promise<boolean> => {
+    if (!entry.slotId || !snapRef.current.eventsReady) return false;
+    const timetableSubject = entry.originalSubjectId ?? entry.subjectId;
+    const patch = { subject_id: subjectId, status, is_override: subjectId !== timetableSubject, slot_id: entry.slotId, notes };
+    const id = entry.log?.id;
+    if (!id) return addLogs([{ ...patch, date }]);
+    commit((s) => ({ ...s, logs: s.logs.map((l) => (l.id === id ? { ...l, ...patch } : l)) }),
+      [{ kind: 'update', table: 'attendance_logs', match: { id }, patch: { ...patch } }]);
+    return true;
+  };
+
+  // -------------------------------------------------------------- events
+  const addEvent = async (input: NewEvent): Promise<boolean> => {
+    const sem = snapRef.current.semester;
+    if (!sem || !snapRef.current.eventsReady) return false;
+    const row: CustomEvent = { ...input, id: newId() };
+    commit((s) => ({ ...s, events: [...s.events, row] }),
+      [{ kind: 'upsert', table: 'custom_events', row: { ...row, semester_id: sem.id } }]);
+    return true;
+  };
+
+  const setEventStatus = async (id: string, status: EventStatus) => {
+    commit((s) => ({ ...s, events: s.events.map((e) => (e.id === id ? { ...e, status } : e)) }),
+      [{ kind: 'update', table: 'custom_events', match: { id }, patch: { status } }]);
+  };
+
+  const deleteEvents = async (ids: string[]): Promise<boolean> => {
+    const gone = new Set(ids);
+    if (!gone.size) return true;
+    commit((s) => ({ ...s, events: s.events.filter((e) => !gone.has(e.id)) }),
+      [...gone].map((id) => ({ kind: 'delete' as const, table: 'custom_events', match: { id } })));
+    return true;
+  };
+
   // ------------------------------------------------------------ subjects
   const saveSubject = async (id: string | null, input: SubjectInput) => {
     const sem = snapRef.current.semester;
@@ -362,8 +415,13 @@ export function useAttendance(userId: string) {
   };
 
   const removeSlot = async (id: string) => {
-    commit((s) => ({ ...s, slots: s.slots.filter((x) => x.id !== id) }),
-      [{ kind: 'delete', table: 'timetable_slots', match: { id } }]);
+    commit((s) => ({
+      ...s,
+      slots: s.slots.filter((x) => x.id !== id),
+      // the server sets slot_id to null on records/events that pointed at this slot; mirror that here
+      logs: s.logs.map((l) => (l.slot_id === id ? { ...l, slot_id: null } : l)),
+      events: s.events.map((e) => (e.slot_id === id ? { ...e, slot_id: null } : e)),
+    }), [{ kind: 'delete', table: 'timetable_slots', match: { id } }]);
   };
 
   // ---------------------------------------------------------- day rules
@@ -444,6 +502,8 @@ export function useAttendance(userId: string) {
       ...s,
       subjects: [...s.subjects, ...created],
       slots: [...(clearSlots ? [] : s.slots), ...rows],
+      logs: clearSlots ? s.logs.map((l) => (l.slot_id ? { ...l, slot_id: null } : l)) : s.logs,
+      events: clearSlots ? s.events.map((e) => (e.slot_id ? { ...e, slot_id: null } : e)) : s.events,
     }), ops);
     return { subjectsAdded: created.length, slotsAdded: rows.length, slotsSkipped: newSlots.length - rows.length };
   };
@@ -454,7 +514,7 @@ export function useAttendance(userId: string) {
     if (!old) return;
     const next: Semester = { id: newId(), name: name.trim() || 'New Semester' };
     commit(
-      (s) => ({ ...EMPTY, semester: next, rulesReady: s.rulesReady }),
+      (s) => ({ ...EMPTY, semester: next, rulesReady: s.rulesReady, eventsReady: s.eventsReady }),
       [
         { kind: 'upsert', table: 'semesters', row: { id: next.id, user_id: userId, name: next.name } },
         { kind: 'upsert', table: 'profiles', row: { id: userId, active_semester_id: next.id } },
@@ -466,7 +526,7 @@ export function useAttendance(userId: string) {
   // -------------------------------------------------------------- restore
   /** Replaces the active semester's contents with a validated backup (fresh ids), offline-safe. */
   const restoreBackup = async (b: BackupData): Promise<boolean> => {
-    const { semester, rulesReady } = snapRef.current;
+    const { semester, rulesReady, eventsReady } = snapRef.current;
     if (!semester) return false;
     const rows = remapBackup(b, { semesterId: semester.id, userId, newId });
     const ops: NewOp[] = [
@@ -476,11 +536,15 @@ export function useAttendance(userId: string) {
       ops.push({ kind: 'delete', table: 'weekday_rules', match: { semester_id: semester.id } });
       ops.push({ kind: 'delete', table: 'date_overrides', match: { semester_id: semester.id } });
     }
+    if (eventsReady) ops.push({ kind: 'delete', table: 'custom_events', match: { semester_id: semester.id } });
+    // without migration 003 the slot_id column does not exist yet, so leave it out
+    const logRows = eventsReady ? rows.logs : rows.logs.map(({ slot_id: _slot, ...rest }) => rest);
     const add = (table: string, list: Record<string, unknown>[]) =>
       chunk(list, 500).forEach((part) => ops.push({ kind: 'upsert', table, row: part }));
     add('subjects', rows.subjects);
     add('timetable_slots', rows.slots);
-    add('attendance_logs', rows.logs);
+    add('attendance_logs', logRows);
+    if (eventsReady) add('custom_events', rows.events);
     if (rulesReady) { add('weekday_rules', rows.weekdayRules); add('date_overrides', rows.dateOverrides); }
     ops.push({ kind: 'update', table: 'semesters', match: { id: semester.id }, patch: { name: rows.semesterName } });
 
@@ -488,7 +552,9 @@ export function useAttendance(userId: string) {
       semester: { id: semester.id, name: rows.semesterName },
       subjects: rows.subjects as unknown as Subject[],
       slots: rows.slots as unknown as TimetableSlot[],
-      logs: rows.logs as unknown as AttendanceLog[],
+      logs: logRows as unknown as AttendanceLog[],
+      events: eventsReady ? (rows.events as unknown as CustomEvent[]) : [],
+      eventsReady,
       weekdayRules: rulesReady ? (rows.weekdayRules as unknown as WeekdayRule[]) : [],
       dateOverrides: rulesReady ? (rows.dateOverrides as unknown as DateOverride[]) : [],
       rulesReady,
@@ -516,6 +582,7 @@ export function useAttendance(userId: string) {
     loading, error, clearError: () => setError(null),
     weekdayRules: snap.weekdayRules, dateOverrides: snap.dateOverrides, rulesReady: snap.rulesReady,
     setWeekdayRule, setDateOverride,
+    events: snap.events, eventsReady: snap.eventsReady, replaceSlot, addEvent, setEventStatus, deleteEvents,
     addLogs, setStatus, deleteLog, deleteLogs, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
     sync: { online, pending, syncing, lastSynced, syncNow: () => sync(true) },
     signOut,

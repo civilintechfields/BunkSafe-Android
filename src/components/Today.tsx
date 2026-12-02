@@ -3,6 +3,7 @@ import { AlertTriangle, CalendarCheck, ListChecks, Percent, ShieldCheck } from '
 import { calculateOverallStats, getDailyScheduleWithOverrides, roundPct, toISODate } from '../lib/attendanceEngine';
 import type { Data } from '../hooks/useAttendance';
 import { resolveFollow } from '../lib/dayRules';
+import { dayOptions } from '../lib/customEvents';
 import { DayEditor } from './DayParts';
 import { PageHero, QuickTips, SectionCard, StatCard } from './ui';
 
@@ -10,9 +11,8 @@ export default function Today({ d, goTo }: { d: Data; goTo: (t: 'analytics' | 't
   const today = toISODate(new Date());
   const follow = useMemo(() => resolveFollow(today, d.weekdayRules, d.dateOverrides), [today, d.weekdayRules, d.dateOverrides]);
   const schedule = useMemo(
-    () => getDailyScheduleWithOverrides(today, d.slots, d.logs,
-      follow.follows === null ? {} : { followDayOverrides: { [today]: follow.follows } }),
-    [today, d.slots, d.logs, follow.follows],
+    () => getDailyScheduleWithOverrides(today, d.slots, d.logs, dayOptions(today, follow, d.events)),
+    [today, d.slots, d.logs, follow, d.events],
   );
   const stats = useMemo(
     () => calculateOverallStats(

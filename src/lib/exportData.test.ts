@@ -19,6 +19,27 @@ const input: ExportInput = {
   dateOverrides: [],
 };
 
+describe('events in the register', () => {
+  const withEvents: ExportInput = {
+    ...input,
+    events: [
+      { id: 'e1', date: '2026-11-02', title: 'Tata Steel visit', kind: 'visit', status: 'present', slot_id: 'a', start_time: null, notes: null },
+      { id: 'e2', date: '2026-11-09', title: 'Sports', kind: 'sports', status: 'absent', slot_id: null, start_time: '15:00', notes: 'inter-college' },
+    ],
+  };
+  it('lists events with their kind, and the slot they took over drops out', () => {
+    const rows = recordRows(withEvents);
+    const ev = rows.filter((r) => r.category.startsWith('Event'));
+    expect(ev).toHaveLength(2);
+    expect(ev[0]).toMatchObject({ subject: 'Tata Steel visit', category: 'Event: Industrial visit', status: 'Present', time: '09:00', extra: false });
+    expect(ev[1]).toMatchObject({ date: '2026-11-09', status: 'Absent', time: '15:00', extra: true, notes: 'inter-college' });
+    expect(rows.map((r) => r.date)).toEqual([...rows.map((r) => r.date)].sort());
+  });
+  it('never touches the percentages', () => {
+    expect(summaryRows(withEvents)).toEqual(summaryRows(input));
+  });
+});
+
 describe('records / csv', () => {
   it('lists logged classes with their slot time and flags extras', () => {
     const rows = recordRows(input);
