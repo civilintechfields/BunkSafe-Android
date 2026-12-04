@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Lightbulb, Moon, ShieldCheck, Sun, X, type LucideIcon } from 'lucide-react';
 import { useTheme } from '../lib/theme';
 
@@ -50,12 +51,33 @@ export function Ring({ value, size = 64, stroke = 7, color = 'stroke-brand-solid
 }
 
 /** Bottom sheet on mobile, centered dialog on larger screens. */
+/**
+ * Centred dialog. It is rendered straight into <body> (a portal) on purpose: tab content sits inside
+ * an animated wrapper, and a `fixed` element inside a transformed/animated ancestor is positioned
+ * against THAT, not the screen. That made dialogs appear far down the page, under the header and
+ * bottom bar. In <body> it always covers the whole screen, whatever the page is doing.
+ */
 export function Modal({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 backdrop-blur-sm sm:items-center sm:p-4" onClick={onClose}>
+  useEffect(() => {
+    // lock the page behind the dialog, and let Esc / the Android back gesture's key event close it
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-black/60 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-[max(0.75rem,env(safe-area-inset-top))] backdrop-blur-sm sm:p-4"
+      onClick={onClose}
+    >
       <div
         role="dialog" aria-modal="true" aria-label={title}
-        className={`anim-sheet max-h-[90vh] w-full overflow-y-auto rounded-t-3xl border border-line bg-surface p-5 text-fg shadow-2xl sm:rounded-3xl ${wide ? 'max-w-xl' : 'max-w-md'}`}
+        className={`anim-sheet max-h-full w-full overflow-y-auto overscroll-contain rounded-3xl border border-line bg-surface p-5 text-fg shadow-2xl ${wide ? 'max-w-xl' : 'max-w-md'}`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="mb-4 flex items-center justify-between">
@@ -66,7 +88,8 @@ export function Modal({ title, onClose, children, wide }: { title: string; onClo
         </div>
         {children}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
