@@ -23,10 +23,10 @@ export default function Analytics({ d }: { d: Data }) {
   const [includeOD, setIncludeOD] = useState(false);
   const stats = useMemo(
     () => calculateOverallStats(
-      d.subjects.map((s) => ({ subject: s, logs: d.logs.filter((l) => l.subject_id === s.id) })),
+      d.subjects.map((s) => ({ subject: s, logs: d.statLogs.filter((l) => l.subject_id === s.id) })),
       includeOD,
     ),
-    [d.subjects, d.logs, includeOD],
+    [d.subjects, d.statLogs, includeOD],
   );
 
   return (

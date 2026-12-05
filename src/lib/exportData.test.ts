@@ -23,8 +23,8 @@ describe('events in the register', () => {
   const withEvents: ExportInput = {
     ...input,
     events: [
-      { id: 'e1', date: '2026-11-02', title: 'Tata Steel visit', kind: 'visit', status: 'present', slot_id: 'a', start_time: null, notes: null },
-      { id: 'e2', date: '2026-11-09', title: 'Sports', kind: 'sports', status: 'absent', slot_id: null, start_time: '15:00', notes: 'inter-college' },
+      { id: 'e1', date: '2026-11-02', title: 'Tata Steel visit', kind: 'visit', status: 'present', slot_ids: ['a'], counts_as_od: false, start_time: null, notes: null },
+      { id: 'e2', date: '2026-11-09', title: 'Sports', kind: 'sports', status: 'absent', slot_ids: [], counts_as_od: false, start_time: '15:00', notes: 'inter-college' },
     ],
   };
   it('lists events with their kind, and the slot they took over drops out', () => {

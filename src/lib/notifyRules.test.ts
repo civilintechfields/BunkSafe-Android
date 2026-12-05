@@ -146,7 +146,7 @@ describe('events and the unmarked count', () => {
   const base = { slots, weekdayRules: [], dateOverrides: [], subjects: [subj('s', 'DBMS')], logs: [] as AttendanceLog[] };
   it('a slot an event took over is not an unmarked class', () => {
     expect(buildSnapshot(base, at(9)).unmarked).toBe(2);
-    const ev = [{ id: 'e', date: '2026-11-27', title: 'Seminar', kind: 'seminar' as const, status: 'present' as const, slot_id: 'b', start_time: null, notes: null }];
+    const ev = [{ id: 'e', date: '2026-11-27', title: 'Seminar', kind: 'seminar' as const, status: 'present' as const, slot_ids: ['b'], counts_as_od: false, start_time: null, notes: null }];
     const snap = buildSnapshot({ ...base, events: ev }, at(9));
     expect(snap.total).toBe(1);
     expect(snap.unmarked).toBe(1);

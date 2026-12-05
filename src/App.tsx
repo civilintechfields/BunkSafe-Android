@@ -14,6 +14,7 @@ import { ThemeToggle, btnPrimary, card, inputCls } from './components/ui';
 import NotificationSettings, { NotifyWelcome } from './components/NotificationSettings';
 import { useNotifier } from './hooks/useNotifier';
 import { useNotificationActions } from './hooks/useNotificationActions';
+import { useWidgetSync } from './hooks/useWidgetSync';
 import { UpdateBanner, usePwaUpdate } from './lib/pwa';
 import { OfflineBanner, SyncBadge, SyncCard } from './components/SyncStatus';
 
@@ -90,6 +91,7 @@ function Dashboard({ user }: { user: Identity }) {
   const d = useAttendance(user.id);
   const notifier = useNotifier(d);
   const noticeActions = useNotificationActions(d);
+  useWidgetSync(d);
   const pwa = usePwaUpdate();
   const [welcomeGone, setWelcomeGone] = useState(() => {
     try { return localStorage.getItem('bunksafe-notify-welcome') === '1'; } catch { return false; }

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarRange, ChevronLeft, ChevronRight, ListChecks, Plane } from 'lucide-react';
+import { CalendarRange, ChevronLeft, ChevronRight, ListChecks, Plane, Umbrella } from 'lucide-react';
 import {
   calculateOverallStats,
   getDailyScheduleWithOverrides,
@@ -11,6 +11,8 @@ import {
 import type { Data } from '../hooks/useAttendance';
 import { WEEK_ORDER, resolveFollow } from '../lib/dayRules';
 import { dayOptions, eventsOn, summarizeEvents, type CustomEvent } from '../lib/customEvents';
+import { holidayOn } from '../lib/holidays';
+import { HolidaysModal } from './Holidays';
 import { DayEditor, longDate } from './DayParts';
 import LeavePlanner from './LeavePlanner';
 import { SectionCard, btnGhost, card } from './ui';
@@ -41,11 +43,12 @@ export default function Register({ d }: { d: Data }) {
   const [sel, setSel] = useState(todayIso);
   const [view, setView] = useState({ y: now.getFullYear(), m: now.getMonth() });
   const [planning, setPlanning] = useState(false);
+  const [holidaysOpen, setHolidaysOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
 
   const stats = useMemo(
-    () => calculateOverallStats(d.subjects.map((s) => ({ subject: s, logs: d.logs.filter((l) => l.subject_id === s.id) })), false),
-    [d.subjects, d.logs],
+    () => calculateOverallStats(d.subjects.map((s) => ({ subject: s, logs: d.statLogs.filter((l) => l.subject_id === s.id) })), false),
+    [d.subjects, d.statLogs],
   );
 
   const logsByDate = useMemo(() => {
@@ -68,7 +71,7 @@ export default function Register({ d }: { d: Data }) {
 
   const scheduleOf = (iso: string): DailySchedule => {
     const f = resolveFollow(iso, d.weekdayRules, d.dateOverrides);
-    return getDailyScheduleWithOverrides(iso, d.slots, logsByDate.get(iso) ?? [], dayOptions(iso, f, d.events));
+    return getDailyScheduleWithOverrides(iso, d.slots, logsByDate.get(iso) ?? [], dayOptions(iso, f, d.events, d.holidays));
   };
 
   // ---- the visible month
@@ -76,16 +79,16 @@ export default function Register({ d }: { d: Data }) {
     const first = new Date(view.y, view.m, 1);
     const lead = (first.getDay() + 6) % 7; // Monday first
     const days = new Date(view.y, view.m + 1, 0).getDate();
-    const out: (null | { iso: string; day: number; sch: DailySchedule; evs: CustomEvent[]; needs: boolean })[] = Array(lead).fill(null);
+    const out: (null | { iso: string; day: number; sch: DailySchedule; evs: CustomEvent[]; hol: boolean; needs: boolean })[] = Array(lead).fill(null);
     for (let day = 1; day <= days; day++) {
       const iso = toISODate(new Date(view.y, view.m, day));
       const sch = scheduleOf(iso);
       const needs = iso <= todayIso && iso >= startIso && sch.entries.some((e) => e.status === 'unmarked' && !e.isCancelled);
-      out.push({ iso, day, sch, evs: eventsOn(d.events, iso), needs });
+      out.push({ iso, day, sch, evs: eventsOn(d.events, iso), hol: !!holidayOn(d.holidays, iso), needs });
     }
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [view, d.slots, d.weekdayRules, d.dateOverrides, d.events, logsByDate, startIso, todayIso]);
+  }, [view, d.slots, d.weekdayRules, d.dateOverrides, d.events, d.holidays, logsByDate, startIso, todayIso]);
 
   const month = useMemo(() => {
     const c = { present: 0, absent: 0, od_pending: 0, cancelled: 0, unmarked: 0 };
@@ -153,9 +156,14 @@ export default function Register({ d }: { d: Data }) {
           <h1 className="text-xl font-bold tracking-tight">Attendance register</h1>
           <p className="text-sm text-muted">Your whole semester by date. Tap a day to mark, change or remove its classes.</p>
         </div>
-        <button className={`${btnGhost} shrink-0`} onClick={() => setPlanning(true)} disabled={!d.subjects.length}>
-          <Plane size={16} /> Plan leave
-        </button>
+        <div className="flex shrink-0 gap-2">
+          <button className={btnGhost} onClick={() => setHolidaysOpen(true)} aria-label="Holidays and breaks" title="Holidays and breaks">
+            <Umbrella size={16} /><span className="hidden sm:inline"> Holidays</span>
+          </button>
+          <button className={btnGhost} onClick={() => setPlanning(true)} disabled={!d.subjects.length}>
+            <Plane size={16} /> Plan leave
+          </button>
+        </div>
       </div>
 
       <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1" aria-label="Months">
@@ -189,8 +197,8 @@ export default function Register({ d }: { d: Data }) {
           {cells.map((c, i) => c === null ? <span key={`b${i}`} /> : (
             <button key={c.iso} onClick={() => pick(c.iso)} aria-label={longDate(c.iso)} aria-pressed={sel === c.iso}
               className={`flex min-h-[3.4rem] flex-col items-center justify-between rounded-xl border p-1 text-xs transition active:scale-95 ${
-                sel === c.iso ? 'border-brand-solid ring-2 ring-brand-solid/40' : c.needs ? 'border-amber-400/70 bg-amber-50 dark:bg-amber-500/10' : 'border-line'
-              } ${c.iso === todayIso ? 'bg-brand-soft font-bold text-brand' : c.iso > todayIso ? 'bg-surface text-muted' : 'bg-surface'}`}>
+                sel === c.iso ? 'border-brand-solid ring-2 ring-brand-solid/40' : c.needs ? 'border-amber-400/70 bg-amber-50 dark:bg-amber-500/10' : c.hol ? 'border-sky-300/50 bg-sky-50 dark:bg-sky-500/10' : 'border-line'
+              } ${c.iso === todayIso ? 'bg-brand-soft font-bold text-brand' : c.hol ? 'text-muted' : c.iso > todayIso ? 'bg-surface text-muted' : 'bg-surface'}`}>
               <span className="tabular-nums">{c.day}</span>
               <span className="flex flex-wrap justify-center gap-0.5">
                 {c.sch.entries.slice(0, 8).map((e) => <i key={e.key} className={`block h-1.5 w-1.5 rounded-full ${DOT[e.status]}`} />)}
@@ -204,6 +212,7 @@ export default function Register({ d }: { d: Data }) {
           {LEGEND.map(([k, label]) => <li key={k} className="flex items-center gap-1"><i className={`block h-2 w-2 rounded-full ${DOT[k]}`} />{label}</li>)}
           <li className="flex items-center gap-1"><i className="block h-2 w-2 rounded-sm border border-amber-400/70 bg-amber-100" />Needs marking</li>
           <li className="flex items-center gap-1"><i className="block h-2 w-2 rounded-[2px] bg-violet-500" />Square = event</li>
+          <li className="flex items-center gap-1"><i className="block h-2 w-2 rounded-sm border border-sky-300/60 bg-sky-100" />Holiday</li>
         </ul>
 
         <div className={`${card} mt-3 flex flex-wrap items-center justify-between gap-2 !p-3 text-xs`}>
@@ -226,6 +235,7 @@ export default function Register({ d }: { d: Data }) {
         </SectionCard>
       </div>
       {planning && <LeavePlanner d={d} onClose={() => setPlanning(false)} />}
+      {holidaysOpen && <HolidaysModal d={d} onClose={() => setHolidaysOpen(false)} />}
     </section>
   );
 }

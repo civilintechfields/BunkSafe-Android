@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react';
 import {
   ArrowLeftRight, Ban, Briefcase, CalendarDays, CalendarOff, Check, CheckCheck, Coffee, Eraser, Factory, Hourglass,
-  Plus, Presentation, Trash2, Trophy, Umbrella, Undo2, X as XIcon, type LucideIcon,
+  Pencil, Plus, Presentation, Trash2, Trophy, Umbrella, Undo2, X as XIcon, type LucideIcon,
 } from 'lucide-react';
 import {
+  activeSlots,
   calculateOverallStats,
   getDailyScheduleWithOverrides,
   toISODate,
@@ -16,7 +17,9 @@ import {
   EVENT_KINDS, dayOptions, eventsOn, kindLabel, mergeDayRows,
   type CustomEvent, type EventKind, type EventStatus,
 } from '../lib/customEvents';
+import { holidayOn } from '../lib/holidays';
 import { FollowDayModal } from './FollowDay';
+import { HolidaysModal } from './Holidays';
 import { Modal, btnDanger, btnGhost, btnPrimary, fmt, inputCls } from './ui';
 
 export const OPTIONS = [
@@ -42,7 +45,7 @@ export function longDate(iso: string): string {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 }
 
-export function EntryCard({ entry, name, orig, skips, onPick, onDelete, onRevert }: {
+export function EntryCard({ entry, name, orig, skips, onPick, onDelete, onRevert, onEdit }: {
   entry: ScheduleEntry; name: string; orig: string | null;
   skips?: OverallStats['perSubject'][number]['stats'];
   onPick: (s: AttendanceStatus) => void;
@@ -50,6 +53,8 @@ export function EntryCard({ entry, name, orig, skips, onPick, onDelete, onRevert
   onDelete?: () => void;
   /** Only given for a replaced class: puts the timetable's own subject back in the slot. */
   onRevert?: () => void;
+  /** Only given for a replaced class: change its subject, status or note. */
+  onEdit?: () => void;
 }) {
   return (
     <div className={`rounded-xl border border-line bg-app/60 p-3.5 relative overflow-hidden pl-5 before:absolute before:inset-y-0 before:left-0 before:w-1.5 ${ACCENT[entry.status] ?? ACCENT.unmarked} ${entry.isCancelled ? 'opacity-60' : ''}`}>
@@ -76,6 +81,12 @@ export function EntryCard({ entry, name, orig, skips, onPick, onDelete, onRevert
               </span>
             )}
           </div>
+          {onEdit && (
+            <button onClick={onEdit} aria-label="Edit this replaced class" title="Edit this replaced class"
+              className="rounded-lg p-2 text-muted transition hover:bg-subtle hover:text-fg active:scale-90">
+              <Pencil size={16} />
+            </button>
+          )}
           {onRevert && (
             <button onClick={onRevert} aria-label={`Undo replacement, put ${orig ?? 'the original class'} back`} title={`Put ${orig ?? 'the original class'} back`}
               className="rounded-lg p-2 text-muted transition hover:bg-subtle hover:text-fg active:scale-90">
@@ -108,10 +119,10 @@ export const KIND_ICON: Record<EventKind, LucideIcon> = {
   visit: Factory, sports: Trophy, free: Hourglass, break: Coffee, seminar: Presentation, other: CalendarDays,
 };
 
-/** A custom event (seminar, sports, industrial visit...). Present / Absent only; never in any percentage. */
-export function EventCard({ event, time, replaces, onStatus, onDelete }: {
-  event: CustomEvent; time: string | null; replaces: string | null;
-  onStatus: (s: EventStatus) => void; onDelete: () => void;
+/** A custom event (seminar, sports, industrial visit...). Present / Absent; only "counts as OD" events touch a percentage. */
+export function EventCard({ event, time, replaces, onStatus, onEdit, onDelete }: {
+  event: CustomEvent; time: string | null; replaces: string[];
+  onStatus: (s: EventStatus) => void; onEdit: () => void; onDelete: () => void;
 }) {
   const Icon = KIND_ICON[event.kind] ?? CalendarDays;
   return (
@@ -124,13 +135,20 @@ export function EventCard({ event, time, replaces, onStatus, onDelete }: {
             <p className="text-xs text-muted">
               {kindLabel(event.kind)}
               {time && ` · ${time}`}
-              {replaces && ` · in place of ${replaces}`}
+              {replaces.length > 0 && ` · in place of ${replaces.join(', ')}`}
               {event.notes && ` · ${event.notes}`}
             </p>
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[11px] font-medium text-violet-800 dark:bg-violet-500/15 dark:text-violet-300">Event</span>
+          {event.counts_as_od && (
+            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">OD</span>
+          )}
+          <button onClick={onEdit} aria-label="Edit this event" title="Edit this event"
+            className="rounded-lg p-2 text-muted transition hover:bg-subtle hover:text-fg active:scale-90">
+            <Pencil size={16} />
+          </button>
           <button onClick={onDelete} aria-label="Delete this event" title="Delete this event"
             className="rounded-lg p-2 text-rose-600 transition hover:bg-rose-50 active:scale-90 dark:text-rose-400 dark:hover:bg-rose-500/10">
             <Trash2 size={16} />
@@ -147,23 +165,38 @@ export function EventCard({ event, time, replaces, onStatus, onDelete }: {
           </button>
         ))}
       </div>
-      <p className="mt-2 text-[11px] text-muted">Not counted in your attendance percentage.</p>
+      <p className="mt-2 text-[11px] text-muted">
+        {event.counts_as_od
+          ? 'The classes it replaced count as OD while you are marked Present.'
+          : 'Not counted in your attendance percentage.'}
+      </p>
     </div>
   );
 }
 
-export function ExtraModal({ d, date, entries, onClose }: {
-  d: Data; date: string; entries: ScheduleEntry[]; onClose: () => void;
+/** What the "Add to this day" dialog is editing. Omit it to add something new. */
+export type ModalEdit = { event: CustomEvent } | { entry: ScheduleEntry };
+
+export function ExtraModal({ d, date, dayOfWeek, entries, edit, onHoliday, onClose }: {
+  d: Data; date: string; dayOfWeek: number; entries: ScheduleEntry[]; edit?: ModalEdit;
+  /** Opens the holiday dialog (add mode only). */
+  onHoliday?: () => void; onClose: () => void;
 }) {
-  const [mode, setMode] = useState<'class' | 'event'>('class');
-  const [subjectId, setSubjectId] = useState(d.subjects[0]?.id ?? '');
-  const [status, setStatus] = useState<AttendanceStatus>('present');
-  const [targetKey, setTargetKey] = useState('');
-  const [notes, setNotes] = useState('');
-  const [kind, setKind] = useState<EventKind>('seminar');
-  const [title, setTitle] = useState('');
-  const [evStatus, setEvStatus] = useState<EventStatus>('present');
-  const [time, setTime] = useState('');
+  const editEvent = edit && 'event' in edit ? edit.event : null;
+  const editEntry = edit && 'entry' in edit ? edit.entry : null;
+  const [mode, setMode] = useState<'class' | 'event'>(editEvent ? 'event' : 'class');
+  const [subjectId, setSubjectId] = useState(editEntry?.subjectId ?? d.subjects[0]?.id ?? '');
+  const [status, setStatus] = useState<AttendanceStatus>(
+    editEntry && (editEntry.status === 'absent' || editEntry.status === 'od_pending') ? editEntry.status : 'present',
+  );
+  const [targetKey, setTargetKey] = useState(editEntry?.key ?? '');
+  const [notes, setNotes] = useState(editEntry?.log?.notes ?? editEvent?.notes ?? '');
+  const [kind, setKind] = useState<EventKind>(editEvent?.kind ?? 'seminar');
+  const [title, setTitle] = useState(editEvent?.title ?? '');
+  const [evStatus, setEvStatus] = useState<EventStatus>(editEvent?.status ?? 'present');
+  const [time, setTime] = useState(editEvent?.start_time ?? '');
+  const [picked, setPicked] = useState<string[]>(editEvent?.slot_ids ?? []);
+  const [od, setOd] = useState(editEvent?.counts_as_od ?? false);
   const [busy, setBusy] = useState(false);
 
   const slotRows = entries.filter((e) => e.source === 'TIMETABLE' && e.slotId);
@@ -171,6 +204,7 @@ export function ExtraModal({ d, date, entries, onClose }: {
   const nameOf = (id: string) => d.subjects.find((s) => s.id === id)?.name ?? '?';
   const target = slotRows.find((e) => e.key === targetKey);
   const ready = d.eventsReady;
+  const multi = d.v4Ready; // several slots + OD need migration 004
   const label = 'block text-sm font-medium';
 
   /** "09:00 · Maths", plus what is currently recorded for that slot. */
@@ -181,25 +215,41 @@ export function ExtraModal({ d, date, entries, onClose }: {
     return `${base} (marked ${e.status === 'od_pending' ? 'OD' : e.status})`;
   };
 
+  // Slots an event can take: this day's timetable, minus the ones another event already has.
+  const daySlots = activeSlots(d.slots, date).filter((s) => s.day_of_week === dayOfWeek)
+    .sort((a, b) => a.start_time.localeCompare(b.start_time));
+  const takenElsewhere = new Set(eventsOn(d.events, date).filter((e) => e.id !== editEvent?.id).flatMap((e) => e.slot_ids));
+  const hhmm = (t: string) => t.slice(0, 5);
+  const selectable = daySlots.filter((s) => !takenElsewhere.has(s.id));
+  const togglePick = (id: string) => setPicked((p) => {
+    if (p.includes(id)) return p.filter((x) => x !== id);
+    return multi ? [...p, id] : [id];
+  });
+  // records that exist for slots this event is about to take over: they would still count otherwise
+  const clobbered = picked
+    .filter((id) => !editEvent?.slot_ids.includes(id))
+    .map((id) => entries.find((e) => e.slotId === id))
+    .filter((e): e is ScheduleEntry => !!e?.log?.id);
+
   const saveClass = async () => {
     setBusy(true);
     const note = notes.trim() || null;
-    if (target) await d.replaceSlot(target, date, subjectId, status, note);
+    const slot = editEntry ?? target;
+    if (slot) await d.replaceSlot(slot, date, subjectId, status, note);
     else await d.addLogs([{ subject_id: subjectId, date, status, is_override: true, notes: note }]);
     onClose();
   };
 
   const saveEvent = async () => {
     setBusy(true);
-    // The slot's old record (say "Maths: present") would otherwise still count in Maths.
-    if (target?.log?.id) await d.deleteLog(target.log.id);
-    await d.addEvent({
-      date, kind, status: evStatus,
-      title: title.trim() || kindLabel(kind),
-      slot_id: target?.slotId ?? null,
-      start_time: target ? null : time || null,
-      notes: notes.trim() || null,
-    });
+    for (const e of clobbered) await d.deleteLog(e.log!.id as string);
+    const fields = {
+      date, kind, status: evStatus, title: title.trim() || kindLabel(kind),
+      slot_ids: picked, counts_as_od: multi && od && picked.length > 0,
+      start_time: picked.length ? null : time || null, notes: notes.trim() || null,
+    };
+    if (editEvent) await d.updateEvent(editEvent.id, fields);
+    else await d.addEvent(fields);
     onClose();
   };
 
@@ -209,29 +259,30 @@ export function ExtraModal({ d, date, entries, onClose }: {
     onClose();
   };
 
-  const targetSelect = (text: string, none: string) => (
-    <label className={label}>{text}
-      <select className={`${inputCls} mt-1`} value={targetKey} onChange={(e) => setTargetKey(e.target.value)} disabled={!ready}>
-        <option value="">{none}</option>
-        {slotRows.map((e) => <option key={e.key} value={e.key}>{slotLabel(e)}</option>)}
-      </select>
-    </label>
-  );
+  const title0 = editEvent ? 'Edit event' : editEntry ? 'Edit replaced class' : 'Add to this day';
 
   return (
-    <Modal title="Add to this day" onClose={onClose}>
+    <Modal title={title0} onClose={onClose}>
       <div className="space-y-3">
-        <div className="grid grid-cols-2 gap-1 rounded-xl bg-subtle p-1 text-sm font-medium" role="tablist">
-          {([['class', 'Class / swap'], ['event', 'Event']] as const).map(([k, text]) => (
-            <button key={k} role="tab" aria-selected={mode === k} onClick={() => setMode(k)}
-              className={`rounded-lg py-2 transition ${mode === k ? 'bg-surface text-fg shadow-sm' : 'text-muted hover:text-fg'}`}>{text}</button>
-          ))}
-        </div>
+        {!edit && (
+          <div className="grid grid-cols-2 gap-1 rounded-xl bg-subtle p-1 text-sm font-medium" role="tablist">
+            {([['class', 'Class / swap'], ['event', 'Event']] as const).map(([k, text]) => (
+              <button key={k} role="tab" aria-selected={mode === k} onClick={() => setMode(k)}
+                className={`rounded-lg py-2 transition ${mode === k ? 'bg-surface text-fg shadow-sm' : 'text-muted hover:text-fg'}`}>{text}</button>
+            ))}
+          </div>
+        )}
 
         {!ready && (
           <p className="rounded-xl border border-amber-300/60 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
             Replacing a class and adding events need a one-time database update. Run
             {' '}<b>supabase/migrations/003_replace_and_events.sql</b> in the Supabase SQL editor, then reload.
+          </p>
+        )}
+        {ready && !d.v4Ready && mode === 'event' && (
+          <p className="rounded-xl border border-amber-300/60 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            Taking several classes at once and counting an event as OD need
+            {' '}<b>supabase/migrations/004_versions_holidays_od.sql</b>. Until you run it, an event can take one class.
           </p>
         )}
 
@@ -249,7 +300,18 @@ export function ExtraModal({ d, date, entries, onClose }: {
                 <option value="od_pending">OD</option>
               </select>
             </label>
-            {targetSelect('Takes the place of', 'Nothing, it is an extra class')}
+            {editEntry ? (
+              <p className="text-xs text-muted">
+                In the {editEntry.startTime} slot, in place of {nameOf(editEntry.originalSubjectId ?? editEntry.subjectId)}.
+              </p>
+            ) : (
+              <label className={label}>Takes the place of
+                <select className={`${inputCls} mt-1`} value={targetKey} onChange={(e) => setTargetKey(e.target.value)} disabled={!ready}>
+                  <option value="">Nothing, it is an extra class</option>
+                  {slotRows.map((e) => <option key={e.key} value={e.key}>{slotLabel(e)}</option>)}
+                </select>
+              </label>
+            )}
             {target && (
               <p className="text-xs text-muted">
                 {nameOf(subjectId)} will be counted in this slot instead of {nameOf(target.originalSubjectId ?? target.subjectId)}.
@@ -260,7 +322,7 @@ export function ExtraModal({ d, date, entries, onClose }: {
               <input className={`${inputCls} mt-1`} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Sir was on leave" />
             </label>
             <button className={`${btnPrimary} w-full`} onClick={saveClass} disabled={busy || !subjectId}>
-              {target ? 'Replace class' : 'Add class'}
+              {editEntry ? 'Save changes' : target ? 'Replace class' : 'Add class'}
             </button>
           </>
         ) : (
@@ -298,18 +360,62 @@ export function ExtraModal({ d, date, entries, onClose }: {
                 ))}
               </div>
             </div>
-            {targetSelect('Took the place of', 'Nothing, it is extra')}
-            {target && target.status !== 'unmarked' && !target.isSwapped && (
+
+            <fieldset disabled={!ready}>
+              <div className="flex items-center justify-between">
+                <legend className={label}>Took the place of</legend>
+                {multi && selectable.length > 1 && (
+                  <button type="button" className="text-xs font-medium text-brand hover:underline"
+                    onClick={() => setPicked(picked.length === selectable.length ? [] : selectable.map((s) => s.id))}>
+                    {picked.length === selectable.length ? 'Clear' : 'Whole day'}
+                  </button>
+                )}
+              </div>
+              {daySlots.length === 0 ? (
+                <p className="mt-1 text-xs text-muted">No timetable classes on this day, so it is an extra item.</p>
+              ) : (
+                <div className="mt-1 space-y-1">
+                  {daySlots.map((s) => {
+                    const taken = takenElsewhere.has(s.id);
+                    const entry = entries.find((e) => e.slotId === s.id);
+                    const sub = nameOf(entry?.originalSubjectId ?? s.subject_id);
+                    const note = taken ? ' (another event has it)'
+                      : entry?.isSwapped ? ` (now ${nameOf(entry.subjectId)})`
+                      : entry && entry.status !== 'unmarked' ? ` (marked ${entry.status === 'od_pending' ? 'OD' : entry.status})` : '';
+                    return (
+                      <label key={s.id} className={`flex items-center gap-2.5 rounded-xl border border-line px-3 py-2 text-sm ${taken ? 'opacity-50' : 'cursor-pointer hover:bg-subtle'}`}>
+                        <input type={multi ? 'checkbox' : 'radio'} name="slot" className="accent-violet-600"
+                          checked={picked.includes(s.id)} disabled={taken} onChange={() => togglePick(s.id)} />
+                        <span className="tabular-nums text-muted">{hhmm(s.start_time)}</span>
+                        <span className="font-medium">{sub}</span>
+                        <span className="text-xs text-muted">{note}</span>
+                      </label>
+                    );
+                  })}
+                  {!multi && picked.length > 0 && (
+                    <button type="button" className="text-xs text-muted hover:underline" onClick={() => setPicked([])}>Not replacing a class</button>
+                  )}
+                </div>
+              )}
+            </fieldset>
+            {clobbered.length > 0 && (
               <p className="text-xs text-amber-700 dark:text-amber-300">
-                {nameOf(target.subjectId)} is already marked for this slot. That record will be removed from your attendance.
+                Already marked, and removed from your attendance: {clobbered.map((e) => nameOf(e.subjectId)).join(', ')}.
               </p>
             )}
-            {target?.isSwapped && (
-              <p className="text-xs text-amber-700 dark:text-amber-300">
-                The replacement class in this slot ({nameOf(target.subjectId)}) will be removed from your attendance.
-              </p>
+            {picked.length > 0 && multi && (
+              <label className="flex items-start gap-2.5 rounded-xl border border-line bg-app/60 p-3 text-sm">
+                <input type="checkbox" className="mt-0.5 accent-amber-500" checked={od} onChange={(e) => setOd(e.target.checked)} />
+                <span>
+                  <span className="font-medium">Counts as OD</span>
+                  <span className="mt-0.5 block text-xs text-muted">
+                    Those classes become OD (on duty) for their subjects while you are marked Present. They follow your
+                    "count OD as attended" setting in Analytics.
+                  </span>
+                </span>
+              </label>
             )}
-            {!target && (
+            {picked.length === 0 && (
               <label className={label}>Time (optional)
                 <input type="time" className={`${inputCls} mt-1`} value={time} onChange={(e) => setTime(e.target.value)} />
               </label>
@@ -319,17 +425,27 @@ export function ExtraModal({ d, date, entries, onClose }: {
             </label>
             <button className={`${btnPrimary} w-full`} onClick={saveEvent}
               disabled={busy || !ready || (kind === 'other' && !title.trim())}>
-              Add event
+              {editEvent ? 'Save changes' : 'Add event'}
             </button>
-            <p className="text-center text-[11px] text-muted">Events are only a record. They never change any subject's percentage.</p>
+            {!(od && picked.length) && (
+              <p className="text-center text-[11px] text-muted">An event is only a record. It never changes a subject's percentage unless it counts as OD.</p>
+            )}
           </>
         )}
 
-        <div className="border-t border-line pt-3">
-          <button className={`${btnGhost} w-full`} onClick={holiday} disabled={busy || !unmarked.length}>
-            <Umbrella size={16} /> Mark unmarked classes as holiday
-          </button>
-        </div>
+        {!edit && (
+          <div className="border-t border-line pt-3">
+            {d.v4Ready && onHoliday ? (
+              <button className={`${btnGhost} w-full`} onClick={onHoliday} disabled={busy}>
+                <Umbrella size={16} /> Holiday or break (one day or a range)
+              </button>
+            ) : (
+              <button className={`${btnGhost} w-full`} onClick={holiday} disabled={busy || !unmarked.length}>
+                <Umbrella size={16} /> Mark unmarked classes as holiday
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </Modal>
   );
@@ -342,21 +458,24 @@ export function ExtraModal({ d, date, entries, onClose }: {
 export function DayEditor({ d, date, stats, goTo }: {
   d: Data; date: string; stats: OverallStats; goTo?: (t: 'timetable') => void;
 }) {
-  const [open, setOpen] = useState(false);
+  const [modal, setModal] = useState<null | { edit?: ModalEdit }>(null);
   const [picking, setPicking] = useState(false);
+  const [holidaysOpen, setHolidaysOpen] = useState(false);
   const isToday = date === toISODate(new Date());
   const when = isToday ? 'today' : 'this day';
 
   const follow = useMemo(() => resolveFollow(date, d.weekdayRules, d.dateOverrides), [date, d.weekdayRules, d.dateOverrides]);
   const swapped = isSwapped(date, follow);
   const schedule = useMemo(
-    () => getDailyScheduleWithOverrides(date, d.slots, d.logs, dayOptions(date, follow, d.events)),
-    [date, d.slots, d.logs, follow, d.events],
+    () => getDailyScheduleWithOverrides(date, d.slots, d.logs, dayOptions(date, follow, d.events, d.holidays)),
+    [date, d.slots, d.logs, follow, d.events, d.holidays],
   );
+  const holiday = holidayOn(d.holidays, date);
   const rows = useMemo(() => mergeDayRows(schedule, d.events, d.slots), [schedule, d.events, d.slots]);
   const nameOf = (id: string) => d.subjects.find((s) => s.id === id)?.name ?? 'Unknown subject';
-  const unmarked = schedule.entries.filter((e) => e.status === 'unmarked');
-  const total = schedule.entries.length;
+  // on a holiday the classes you did not mark are skipped, not "unmarked"
+  const unmarked = schedule.entries.filter((e) => e.status === 'unmarked' && !e.isCancelled);
+  const total = schedule.entries.filter((e) => !(e.status === 'unmarked' && e.isCancelled)).length;
   const marked = total - unmarked.length;
   const dayLogIds = d.logs.filter((l) => l.date.slice(0, 10) === date && l.id).map((l) => l.id as string);
   const dayEventIds = eventsOn(d.events, date).map((e) => e.id);
@@ -380,7 +499,7 @@ export function DayEditor({ d, date, stats, goTo }: {
   };
 
   const removeEvent = (ev: CustomEvent) => {
-    if (window.confirm(`Delete the event "${ev.title}"?` + (ev.slot_id ? '\n\nThe class slot it took over comes back, unmarked.' : ''))) {
+    if (window.confirm(`Delete the event "${ev.title}"?` + (ev.slot_ids.length ? '\n\nThe class slot' + (ev.slot_ids.length > 1 ? 's' : '') + ' it took over come' + (ev.slot_ids.length > 1 ? '' : 's') + ' back, unmarked.' : ''))) {
       void d.deleteEvents([ev.id]);
     }
   };
@@ -394,6 +513,12 @@ export function DayEditor({ d, date, stats, goTo }: {
 
   return (
     <div className="space-y-4">
+      {holiday && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-sky-300/50 bg-sky-50 px-3 py-2 text-sm text-sky-900 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-200">
+          <span className="flex min-w-0 items-center gap-2"><Umbrella size={16} className="shrink-0" /><span className="truncate"><b>{holiday.label || 'Holiday'}</b>. Classes you have not marked are skipped.</span></span>
+          <button className="shrink-0 text-xs font-medium underline" onClick={() => setHolidaysOpen(true)}>Edit</button>
+        </div>
+      )}
       <div className="flex flex-wrap items-center gap-2">
         {schedule.dayType === 'HOLIDAY' && <span className="rounded-full bg-subtle px-2.5 py-1 text-[11px] font-medium text-muted">Holiday</span>}
         {schedule.dayType === 'EXTRA_WORKING_DAY' && <span className="rounded-full bg-brand-soft px-2.5 py-1 text-[11px] font-medium text-brand">Extra working day</span>}
@@ -432,18 +557,19 @@ export function DayEditor({ d, date, stats, goTo }: {
 
       <div className="grid gap-3 md:grid-cols-2">
         {rows.map((r) => r.type === 'event' ? (
-          <EventCard key={r.key} event={r.event} time={r.time} replaces={r.replacesSubjectId && nameOf(r.replacesSubjectId)}
-            onStatus={(s) => d.setEventStatus(r.event.id, s)} onDelete={() => removeEvent(r.event)} />
+          <EventCard key={r.key} event={r.event} time={r.time} replaces={r.replacesSubjectIds.map(nameOf)}
+            onStatus={(s) => d.setEventStatus(r.event.id, s)} onEdit={() => setModal({ edit: { event: r.event } })} onDelete={() => removeEvent(r.event)} />
         ) : (
           <EntryCard key={r.key} entry={r.entry} name={nameOf(r.entry.subjectId)} orig={r.entry.originalSubjectId && nameOf(r.entry.originalSubjectId)}
             skips={stats.perSubject.find((x) => x.subject.id === r.entry.subjectId)?.stats}
             onPick={(s) => d.setStatus(r.entry, date, s)}
             onDelete={r.entry.source === 'OVERRIDE' && r.entry.log?.id ? () => removeExtra(r.entry) : undefined}
-            onRevert={r.entry.isSwapped && r.entry.log?.id ? () => revertSwap(r.entry) : undefined} />
+            onRevert={r.entry.isSwapped && r.entry.log?.id ? () => revertSwap(r.entry) : undefined}
+            onEdit={r.entry.isSwapped && r.entry.log?.id ? () => setModal({ edit: { entry: r.entry } }) : undefined} />
         ))}
       </div>
 
-      <button className={`${btnGhost} w-full border-dashed`} onClick={() => setOpen(true)} disabled={!d.subjects.length}>
+      <button className={`${btnGhost} w-full border-dashed`} onClick={() => setModal({})} disabled={!d.subjects.length}>
         <Plus size={16} /> Add extra class, swap or event
       </button>
       {!d.subjects.length && <p className="text-center text-xs text-muted">Add subjects in the Timetable tab first.</p>}
@@ -455,7 +581,11 @@ export function DayEditor({ d, date, stats, goTo }: {
       )}
 
       {picking && <FollowDayModal d={d} date={date} onClose={() => setPicking(false)} />}
-      {open && <ExtraModal d={d} date={date} entries={schedule.entries} onClose={() => setOpen(false)} />}
+      {modal && (
+        <ExtraModal d={d} date={date} dayOfWeek={schedule.dayOfWeek} entries={schedule.entries} edit={modal.edit}
+          onHoliday={() => { setModal(null); setHolidaysOpen(true); }} onClose={() => setModal(null)} />
+      )}
+      {holidaysOpen && <HolidaysModal d={d} prefill={holiday ? undefined : { start_date: date, end_date: date }} onClose={() => setHolidaysOpen(false)} />}
     </div>
   );
 }

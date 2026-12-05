@@ -3,6 +3,7 @@ import { AlertTriangle, LogOut, Monitor, Moon, Sun } from 'lucide-react';
 import { useTheme, type ThemeMode } from '../lib/theme';
 import type { Data } from '../hooks/useAttendance';
 import DataTools from './DataTools';
+import { CURRENT_VERSION } from '../lib/nativeUpdate';
 import { Modal, btnDanger, btnGhost, card, inputCls } from './ui';
 
 const PHRASE = 'NEW SEM';
@@ -42,6 +43,7 @@ export default function Settings({ d, email, extra }: { d: Data; email: string; 
         <p className="text-sm text-muted">Signed in as <b className="text-fg">{email}</b></p>
         <p className="text-sm text-muted">Active semester: <b className="text-fg">{d.semester?.name}</b></p>
         <button className={btnGhost} onClick={() => void d.signOut()}><LogOut size={16} /> Sign out</button>
+        {CURRENT_VERSION && <p className="text-xs text-muted">BunkSafe version {CURRENT_VERSION}</p>}
       </div>
 
       <div className="space-y-3 rounded-2xl border-2 border-rose-300 bg-rose-50 p-4 dark:border-rose-500/40 dark:bg-rose-500/10">

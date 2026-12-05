@@ -11,18 +11,19 @@ export default function Today({ d, goTo }: { d: Data; goTo: (t: 'analytics' | 't
   const today = toISODate(new Date());
   const follow = useMemo(() => resolveFollow(today, d.weekdayRules, d.dateOverrides), [today, d.weekdayRules, d.dateOverrides]);
   const schedule = useMemo(
-    () => getDailyScheduleWithOverrides(today, d.slots, d.logs, dayOptions(today, follow, d.events)),
-    [today, d.slots, d.logs, follow, d.events],
+    () => getDailyScheduleWithOverrides(today, d.slots, d.logs, dayOptions(today, follow, d.events, d.holidays)),
+    [today, d.slots, d.logs, follow, d.events, d.holidays],
   );
   const stats = useMemo(
     () => calculateOverallStats(
-      d.subjects.map((s) => ({ subject: s, logs: d.logs.filter((l) => l.subject_id === s.id) })),
+      d.subjects.map((s) => ({ subject: s, logs: d.statLogs.filter((l) => l.subject_id === s.id) })),
       false,
     ),
-    [d.subjects, d.logs],
+    [d.subjects, d.statLogs],
   );
-  const unmarked = schedule.entries.filter((e) => e.status === 'unmarked');
-  const total = schedule.entries.length;
+  // on a holiday, classes you did not mark are skipped rather than "unmarked"
+  const unmarked = schedule.entries.filter((e) => e.status === 'unmarked' && !e.isCancelled);
+  const total = schedule.entries.filter((e) => !(e.status === 'unmarked' && e.isCancelled)).length;
   const marked = total - unmarked.length;
   const atRisk = stats.perSubject.filter((x) => x.stats.hasData && x.stats.status !== 'SAFE');
   const hour = new Date().getHours();

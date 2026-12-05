@@ -59,6 +59,28 @@ export interface TimetableSlot {
   /** 'HH:MM' or 'HH:MM:SS' */
   start_time: string;
   subject_id: string;
+  /**
+   * The timetable can change mid-semester. A slot only applies on dates inside
+   * [effective_from, effective_to] (both inclusive, 'YYYY-MM-DD'); null = unbounded on that side.
+   * Past days therefore keep the timetable they actually had.
+   */
+  effective_from?: string | null;
+  effective_to?: string | null;
+}
+
+/** Does this slot apply on `iso`? */
+export function slotActiveOn(slot: Pick<TimetableSlot, 'effective_from' | 'effective_to'>, iso: string): boolean {
+  const day = iso.slice(0, 10);
+  if (slot.effective_from && day < slot.effective_from.slice(0, 10)) return false;
+  if (slot.effective_to && day > slot.effective_to.slice(0, 10)) return false;
+  return true;
+}
+
+/** The weekly timetable as it was (or will be) on `iso`. */
+export function activeSlots<T extends Pick<TimetableSlot, 'effective_from' | 'effective_to'>>(
+  slots: ReadonlyArray<T>, iso: string,
+): T[] {
+  return slots.filter((s) => slotActiveOn(s, iso));
 }
 
 /** Subset of the `subjects` row used for statistics. */
@@ -429,7 +451,7 @@ export function getDailyScheduleWithOverrides(
 
   const skip = new Set(options.skipSlotIds ?? []);
   const slots = weeklyTimetable
-    .filter((s) => s.day_of_week === dayOfWeek && !skip.has(s.id))
+    .filter((s) => s.day_of_week === dayOfWeek && !skip.has(s.id) && slotActiveOn(s, iso))
     .slice()
     .sort(
       (a, b) =>

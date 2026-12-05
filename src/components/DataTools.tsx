@@ -19,8 +19,8 @@ export default function DataTools({ d }: { d: Data }) {
 
   const input: ExportInput = useMemo(() => ({
     semesterName: d.semester?.name ?? 'Semester',
-    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
-  }), [d.semester, d.subjects, d.slots, d.logs, d.events, d.weekdayRules, d.dateOverrides]);
+    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, holidays: d.holidays, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
+  }), [d.semester, d.subjects, d.slots, d.logs, d.events, d.holidays, d.weekdayRules, d.dateOverrides]);
   const stamp = toISODate(new Date());
   const base = `BunkSafe-${slug(input.semesterName)}`;
 

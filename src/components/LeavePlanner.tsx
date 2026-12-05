@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
-import { CalendarClock, Plane, Plus, ShieldAlert, ShieldCheck, ShieldQuestion, X } from 'lucide-react';
+import { CalendarClock, Plane, Plus, ShieldAlert, ShieldCheck, ShieldQuestion, Sparkles, X } from 'lucide-react';
 import { roundPct, toISODate } from '../lib/attendanceEngine';
 import type { Data } from '../hooks/useAttendance';
+import { suggestBunkDays, type BunkDay } from '../lib/bunkDays';
 import { expandRange, longestSafeLeave, planLeave, type LeaveMode, type SafeLeave, type Verdict } from '../lib/leavePlanner';
 import { Modal, btnGhost, btnPrimary, inputCls } from './ui';
 
@@ -28,9 +29,11 @@ export default function LeavePlanner({ d, onClose }: { d: Data; onClose: () => v
 
   const dates = useMemo(() => ranges.flatMap((r) => expandRange(r.from, r.to)), [ranges]);
   const input = useMemo(() => ({
-    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
-  }), [d.subjects, d.slots, d.logs, d.events, d.weekdayRules, d.dateOverrides]);
+    subjects: d.subjects, slots: d.slots, logs: d.logs, events: d.events, holidays: d.holidays, weekdayRules: d.weekdayRules, dateOverrides: d.dateOverrides,
+  }), [d.subjects, d.slots, d.logs, d.events, d.holidays, d.weekdayRules, d.dateOverrides]);
   const plan = useMemo(() => (dates.length ? planLeave(input, dates, mode) : null), [input, dates, mode]);
+  const advice = useMemo(() => suggestBunkDays(input, today, 21), [input, today]);
+  const planDay = (iso: string) => { setRanges((p) => (p.some((r) => r.from <= iso && iso <= r.to) ? p : [...p, { from: iso, to: iso }])); setSafe(null); };
 
   const add = () => {
     const end = to || from;
@@ -54,6 +57,8 @@ export default function LeavePlanner({ d, onClose }: { d: Data; onClose: () => v
         <p className="text-sm text-muted">
           Pick the days you plan to miss. You will see what happens to every subject before you decide. Nothing is saved or marked.
         </p>
+
+        <BestDays advice={advice} onPlan={planDay} />
 
         <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="How the days count">
           {([['absent', 'I will be absent'], ['od', 'On duty (OD) approved']] as const).map(([id, text]) => (
@@ -143,5 +148,68 @@ export default function LeavePlanner({ d, onClose }: { d: Data; onClose: () => v
         </div>
       </div>
     </Modal>
+  );
+}
+
+const DAY_LABEL = (d: BunkDay) => nice(d.date);
+
+/** The next three weeks, ranked by how little skipping each day would cost you. */
+function BestDays({ advice, onPlan }: { advice: ReturnType<typeof suggestBunkDays>; onPlan: (iso: string) => void }) {
+  const { best, caution, mustAttend, together } = advice;
+  if (!best.length && !caution.length && !mustAttend.length) {
+    return (
+      <div className="rounded-xl border border-line bg-app/60 p-3 text-sm text-muted">
+        <span className="inline-flex items-center gap-1.5 font-medium text-fg"><Sparkles size={15} /> Best days to skip</span>
+        <p className="mt-1 text-xs">No upcoming unmarked classes in the next 3 weeks.</p>
+      </div>
+    );
+  }
+  const top = best.slice(0, 5);
+  return (
+    <div className="space-y-2.5 rounded-xl border border-line bg-app/60 p-3">
+      <div>
+        <p className="inline-flex items-center gap-1.5 text-sm font-semibold"><Sparkles size={15} className="text-brand" /> Best days to skip (next 3 weeks)</p>
+        <p className="text-xs text-muted">Each day is judged on its own, skipping all of its classes. Cheapest first.</p>
+      </div>
+
+      {together.dates.length > 0 && (
+        <p className="rounded-lg bg-emerald-100 px-2.5 py-2 text-xs text-emerald-900 dark:bg-emerald-500/15 dark:text-emerald-200">
+          Together you can skip up to <b>{together.dates.length} of these days</b> ({together.classes} class{together.classes === 1 ? '' : 'es'}) and
+          every subject stays above its safety target: {together.dates.map((x) => nice(x)).join(', ')}.
+        </p>
+      )}
+      {top.length === 0 && <p className="text-xs text-amber-700 dark:text-amber-300">No day is completely safe to skip right now. Every one dips a subject into its safety buffer or below.</p>}
+
+      <ul className="space-y-1.5">
+        {top.map((d) => (
+          <li key={d.date} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-2">
+            <div className="min-w-0">
+              <p className="text-sm font-medium">{DAY_LABEL(d)} <span className="text-xs font-normal text-muted">· {d.classes} class{d.classes === 1 ? '' : 'es'}</span></p>
+              <p className="truncate text-xs text-muted">
+                costs {d.cost.toFixed(1)} pts · {d.subjects.map((x) => x.name).join(', ')}
+              </p>
+            </div>
+            <button className={`${btnGhost} !px-2.5 !py-1.5 text-xs`} onClick={() => onPlan(d.date)}><Plus size={13} /> Plan</button>
+          </li>
+        ))}
+      </ul>
+
+      {caution.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-medium text-amber-700 dark:text-amber-300">{caution.length} risky day{caution.length > 1 ? 's' : ''} (you would dip into a safety buffer)</summary>
+          <ul className="mt-1.5 space-y-1 text-muted">
+            {caution.map((d) => <li key={d.date}>{DAY_LABEL(d)}: {d.limiting ?? d.subjects[0]?.name} gets close to its limit.</li>)}
+          </ul>
+        </details>
+      )}
+      {mustAttend.length > 0 && (
+        <details className="text-xs">
+          <summary className="cursor-pointer font-medium text-rose-700 dark:text-rose-300">{mustAttend.length} day{mustAttend.length > 1 ? 's' : ''} you should attend</summary>
+          <ul className="mt-1.5 space-y-1 text-muted">
+            {mustAttend.map((d) => <li key={d.date}>{DAY_LABEL(d)}: skipping puts {d.limiting ?? d.subjects[0]?.name} under its minimum.</li>)}
+          </ul>
+        </details>
+      )}
+    </div>
   );
 }

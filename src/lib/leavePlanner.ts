@@ -8,7 +8,7 @@ import {
   type AttendanceLog, type SubjectStats,
 } from './attendanceEngine';
 import { resolveFollow } from './dayRules';
-import { dayOptions } from './customEvents';
+import { dayOptions, logsWithEventOD } from './customEvents';
 import type { SnapshotInput } from './notifyRules';
 
 /** absent = you skip. od = you are on duty and the college approves it (counts as attended). */
@@ -44,7 +44,7 @@ export function expandRange(from: string, to: string, cap = 400): string[] {
 /** The not-yet-marked, not-cancelled classes on one date, as the logs they would become. */
 function plannedLogs(input: SnapshotInput, iso: string, mode: LeaveMode): AttendanceLog[] {
   const f = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-  const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events));
+  const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events, input.holidays));
   return sch.entries
     .filter((e) => e.status === 'unmarked' && !e.isCancelled)
     .map((e) => ({ subject_id: e.subjectId, date: iso, status: mode === 'od' ? 'present' : 'absent' }));
@@ -56,11 +56,13 @@ const statsOf = (s: SnapshotInput['subjects'][number], logs: ReadonlyArray<Atten
 export function planLeave(input: SnapshotInput, dates: ReadonlyArray<string>, mode: LeaveMode): LeavePlan {
   const days = [...new Set(dates)].sort();
   const extra = days.flatMap((d) => plannedLogs(input, d, mode));
-  const all = [...input.logs, ...extra];
+  // OD events count in the percentages (but their slots are not in the schedule, so not in `extra`)
+  const base = logsWithEventOD(input.logs, input.events ?? [], input.slots);
+  const all = [...base, ...extra];
   const rows: LeaveRow[] = input.subjects.map((s) => ({
     id: s.id, name: s.name,
     missed: extra.filter((l) => l.subject_id === s.id).length,
-    before: statsOf(s, input.logs), after: statsOf(s, all),
+    before: statsOf(s, base), after: statsOf(s, all),
   }));
   let verdict: Verdict = extra.length ? 'safe' : 'none';
   for (const r of rows) {
@@ -92,11 +94,12 @@ export function longestSafeLeave(
   const extra: AttendanceLog[] = [];
   let lastSafe: string | null = null;
   let classes = 0;
-  const guarded = input.subjects.filter((s) => statsOf(s, input.logs).hasData);
+  const base = logsWithEventOD(input.logs, input.events ?? [], input.slots);
+  const guarded = input.subjects.filter((s) => statsOf(s, base).hasData);
   for (const iso of expandRange(startIso, toISODate(new Date(parse(startIso).getFullYear(), parse(startIso).getMonth(), parse(startIso).getDate() + maxDays - 1)))) {
     const today = plannedLogs(input, iso, mode);
     if (today.length) {
-      const all = [...input.logs, ...extra, ...today];
+      const all = [...base, ...extra, ...today];
       for (const s of guarded) {
         if (!today.some((l) => l.subject_id === s.id)) continue; // untouched today: not what breaks
         const st = statsOf(s, all).status;
