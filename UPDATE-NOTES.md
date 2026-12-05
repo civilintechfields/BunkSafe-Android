@@ -18,3 +18,9 @@ Run `supabase/migrations/004_versions_holidays_od.sql` in Supabase after 003.
 `src/components/ui.tsx` (Modal rendered on the page body).
 
 After copying: `npm install`, `npm run build`, `npx cap sync android` (CI does this on push).
+
+## Build fix (v7b)
+- `android/app/src/main/res/values/widget_resources.xml`: the widget description had an unescaped apostrophe ("Today's"),
+  which Android's resource compiler rejects. Reworded to remove it.
+- `.github/workflows/android.yml`: Gradle is now retried only for network errors (HTTP 429, timeouts, download failures).
+  Real build errors fail immediately instead of waiting through 3 retries.

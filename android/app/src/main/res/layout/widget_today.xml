@@ -42,7 +42,7 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:paddingTop="8dp"
-        android:text="Open BunkSafe to load today's classes"
+        android:text="Open BunkSafe to load your classes for today"
         android:textColor="@color/widget_muted"
         android:textSize="12sp" />
 
