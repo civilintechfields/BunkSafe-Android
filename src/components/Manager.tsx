@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { ImageUp, List, Pencil, Plus, Table2, Trash2 } from 'lucide-react';
 import type { Data, Subject, SubjectInput } from '../hooks/useAttendance';
-import type { SubjectCategory } from '../lib/attendanceEngine';
+import { activeSlots, toISODate, type SubjectCategory } from '../lib/attendanceEngine';
+import { longDate } from './DayParts';
 import ImportTimetable from './ImportTimetable';
 import TimetableGrid from './TimetableGrid';
 import { WeekendRules } from './FollowDay';
@@ -20,8 +21,16 @@ export default function Manager({ d }: { d: Data }) {
     try { localStorage.setItem('bunksafe-tt-view', v); } catch { /* storage unavailable */ }
   };
 
+  // Which day's timetable is on screen, and from when an edit applies.
+  const todayIso = toISODate(new Date());
+  const [asOf, setAsOf] = useState(todayIso);
+  const [whole, setWhole] = useState(() => !d.logs.length && !d.slots.some((s) => s.effective_from || s.effective_to));
+  const from = d.v4Ready && !whole ? asOf : null;
+  const slotsNow = activeSlots(d.slots, asOf);
+  const changeDates = [...new Set(d.slots.flatMap((s) => (s.effective_from ? [s.effective_from.slice(0, 10)] : [])))].sort();
+
   const nextFreeTime = (day: number) => {
-    const used = new Set(d.slots.filter((s) => s.day_of_week === day).map((s) => s.start_time.slice(0, 5)));
+    const used = new Set(slotsNow.filter((s) => s.day_of_week === day).map((s) => s.start_time.slice(0, 5)));
     for (let h = 8; h < 20; h++) {
       const t = `${String(h).padStart(2, '0')}:00`;
       if (!used.has(t)) return t;
@@ -54,27 +63,63 @@ export default function Manager({ d }: { d: Data }) {
           </div>
         </div>
         <WeekendRules d={d} />
-        {view === 'table' && <TimetableGrid d={d} />}
+
+        <div className="rounded-2xl border border-line bg-surface p-3 text-sm shadow-sm">
+          {d.v4Ready ? (
+            <div className="space-y-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex items-center gap-2 text-xs font-medium text-muted">Timetable on
+                  <input type="date" className={`${inputCls} !w-auto !py-1.5`} value={asOf} onChange={(e) => e.target.value && setAsOf(e.target.value)} />
+                </label>
+                {asOf !== todayIso && <button className={`${btnGhost} !px-2.5 !py-1.5 text-xs`} onClick={() => setAsOf(todayIso)}>Today</button>}
+                {changeDates.map((c) => (
+                  <button key={c} onClick={() => setAsOf(c)}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${asOf === c ? 'border-brand-solid bg-brand-soft text-brand' : 'border-line text-muted hover:text-fg'}`}>
+                    Changed {new Date(+c.slice(0, 4), +c.slice(5, 7) - 1, +c.slice(8, 10)).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}
+                  </button>
+                ))}
+              </div>
+              <label className="flex items-start gap-2 text-xs">
+                <input type="checkbox" className="mt-0.5 accent-green-600" checked={whole} onChange={(e) => setWhole(e.target.checked)} />
+                <span>
+                  <span className="font-medium">Apply my edits to the whole semester</span>
+                  <span className="block text-muted">
+                    {whole
+                      ? 'Past days change too. Good while you are first setting the timetable up.'
+                      : `Edits start on ${longDate(asOf)}. Days before that keep their old timetable.`}
+                  </span>
+                </span>
+              </label>
+            </div>
+          ) : (
+            <p className="text-xs text-muted">
+              Tip: run <b>supabase/migrations/004_versions_holidays_od.sql</b> to change your timetable from a date
+              without touching past days.
+            </p>
+          )}
+        </div>
+
+        {view === 'table' && <TimetableGrid d={d} slots={slotsNow} from={from} />}
         {view === 'list' && DAYS.map(([dow, label]) => {
-          const daySlots = d.slots.filter((s) => s.day_of_week === dow)
+          const daySlots = slotsNow.filter((s) => s.day_of_week === dow)
             .sort((a, b) => a.start_time.localeCompare(b.start_time));
           return (
             <div key={dow} className={card}>
               <div className="mb-2 flex items-center justify-between">
                 <p className="font-semibold">{label}</p>
                 <button className={btnGhost} disabled={!d.subjects.length}
-                  onClick={() => d.addSlot(dow, nextFreeTime(dow), d.subjects[0].id)}><Plus size={14} /> Slot</button>
+                  onClick={() => d.addSlot(dow, nextFreeTime(dow), d.subjects[0].id, from)}><Plus size={14} /> Slot</button>
               </div>
               {daySlots.length === 0 && <p className="text-xs text-muted">No classes</p>}
               <div className="space-y-2">
                 {daySlots.map((s) => (
                   <div key={s.id + s.start_time} className="flex items-center gap-2">
                     <input type="time" className={`${inputCls} w-28!`} defaultValue={s.start_time.slice(0, 5)}
-                      onBlur={(e) => e.target.value && e.target.value !== s.start_time.slice(0, 5) && d.updateSlot(s.id, { start_time: e.target.value })} />
-                    <select className={inputCls} value={s.subject_id} onChange={(e) => d.updateSlot(s.id, { subject_id: e.target.value })}>
+                      onBlur={(e) => e.target.value && e.target.value !== s.start_time.slice(0, 5) && d.updateSlot(s.id, { start_time: e.target.value }, from)} />
+                    <select className={inputCls} value={s.subject_id} onChange={(e) => d.updateSlot(s.id, { subject_id: e.target.value }, from)}>
                       {d.subjects.map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
                     </select>
-                    <button aria-label="Remove slot" className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10" onClick={() => d.removeSlot(s.id)}><Trash2 size={16} /></button>
+                    <button aria-label="Remove slot" className="rounded-lg p-2 text-rose-600 hover:bg-rose-50 dark:text-rose-400 dark:hover:bg-rose-500/10" onClick={() => d.removeSlot(s.id, from)}><Trash2 size={16} /></button>
                   </div>
                 ))}
               </div>

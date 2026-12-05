@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">BunkSafe: today</string>
+    <string name="widget_description">Today's classes with Present and Absent buttons.</string>
+
+    <color name="widget_bg">#F7F9F8</color>
+    <color name="widget_text">#0F172A</color>
+    <color name="widget_muted">#64748B</color>
+    <color name="widget_line">#CBD5E1</color>
+    <color name="widget_green">#16A34A</color>
+    <color name="widget_red">#E11D48</color>
+    <color name="widget_on_color">#FFFFFF</color>
+</resources>

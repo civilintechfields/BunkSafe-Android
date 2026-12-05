@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  dayOptions, eventsOn, mergeDayRows, normalizeEvent, summarizeEvents, kindLabel,
+  dayOptions, eventsOn, logsWithEventOD, mergeDayRows, normalizeEvent, summarizeEvents, kindLabel,
   type CustomEvent,
 } from './customEvents';
 import {
@@ -17,7 +17,7 @@ const slots: TimetableSlot[] = [
 ];
 const ev = (o: Partial<CustomEvent> = {}): CustomEvent => ({
   id: 'e1', date: MON, title: 'Seminar', kind: 'seminar', status: 'present',
-  slot_id: null, start_time: null, notes: null, ...o,
+  slot_ids: [], counts_as_od: false, start_time: null, notes: null, ...o,
 });
 const none = { follows: null, source: null } as const;
 
@@ -65,7 +65,7 @@ describe('skipSlotIds', () => {
 
 describe('dayOptions', () => {
   it('collects only this date\'s taken slots', () => {
-    const events = [ev({ slot_id: 'p10' }), ev({ id: 'e2', date: '2026-11-03', slot_id: 'm9' }), ev({ id: 'e3', slot_id: null })];
+    const events = [ev({ slot_ids: ['p10'] }), ev({ id: 'e2', date: '2026-11-03', slot_ids: ['m9'] }), ev({ id: 'e3', slot_ids: [] })];
     expect(dayOptions(MON, none, events)).toEqual({ skipSlotIds: ['p10'] });
   });
   it('keeps the follow-day override', () => {
@@ -81,10 +81,10 @@ describe('mergeDayRows', () => {
     getDailyScheduleWithOverrides(MON, slots, [], dayOptions(MON, none, events));
 
   it('puts an event that took a slot at that slot\'s time and names what it replaced', () => {
-    const events = [ev({ slot_id: 'p10' })];
+    const events = [ev({ slot_ids: ['p10'] })];
     const rows = mergeDayRows(schedule(events), events, slots);
     expect(rows.map((r) => r.key)).toEqual(['slot:m9', 'event:e1', 'slot:c11']);
-    expect(rows[1]).toMatchObject({ type: 'event', time: '10:00', replacesSubjectId: 'phys' });
+    expect(rows[1]).toMatchObject({ type: 'event', time: '10:00', replacesSubjectIds: ['phys'] });
   });
 
   it('puts untimed extra events last and timed ones in time order', () => {
@@ -97,9 +97,9 @@ describe('mergeDayRows', () => {
   });
 
   it('treats an event whose slot is not on this day as a plain extra event', () => {
-    const events = [ev({ slot_id: 'gone', start_time: '15:00' })];
+    const events = [ev({ slot_ids: ['gone'], start_time: '15:00' })];
     const rows = mergeDayRows(schedule(events), events, slots);
-    expect(rows.at(-1)).toMatchObject({ type: 'event', time: '15:00', replacesSubjectId: null });
+    expect(rows.at(-1)).toMatchObject({ type: 'event', time: '15:00', replacesSubjectIds: [] });
   });
 
   it('ignores events of other dates', () => {
@@ -110,8 +110,8 @@ describe('mergeDayRows', () => {
 
 describe('helpers', () => {
   it('normalizes database rows', () => {
-    expect(normalizeEvent({ id: 'x', date: '2026-11-02T00:00:00', title: 'Visit', kind: 'visit', status: 'absent', slot_id: null, start_time: '09:00:00', notes: null }))
-      .toEqual({ id: 'x', date: '2026-11-02', title: 'Visit', kind: 'visit', status: 'absent', slot_id: null, start_time: '09:00', notes: null });
+    expect(normalizeEvent({ id: 'x', date: '2026-11-02T00:00:00', title: 'Visit', kind: 'visit', status: 'absent', slot_id: 'a1', start_time: '09:00:00', notes: null }))
+      .toEqual({ id: 'x', date: '2026-11-02', title: 'Visit', kind: 'visit', status: 'absent', slot_ids: ['a1'], counts_as_od: false, start_time: '09:00', notes: null });
     expect(normalizeEvent({ id: 'y', date: MON, title: 't', kind: 'weird', status: 'bogus' })).toMatchObject({ kind: 'other', status: 'present' });
   });
   it('filters, summarizes and labels', () => {
@@ -119,5 +119,51 @@ describe('helpers', () => {
     expect(summarizeEvents([ev(), ev({ status: 'absent' })])).toEqual({ total: 2, present: 1, absent: 1 });
     expect(kindLabel('visit')).toBe('Industrial visit');
     expect(kindLabel('???')).toBe('Event');
+  });
+});
+
+describe('an event that takes several classes', () => {
+  const whole = ev({ slot_ids: ['m9', 'p10', 'c11'], title: 'Tata Steel visit', kind: 'visit' });
+  it('removes every one of those slots and is placed at the first', () => {
+    const sch = getDailyScheduleWithOverrides(MON, slots, [], dayOptions(MON, none, [whole]));
+    expect(sch.entries).toHaveLength(0);
+    const rows = mergeDayRows(sch, [whole], slots);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ type: 'event', time: '09:00', replacesSubjectIds: ['maths', 'phys', 'chem'] });
+  });
+  it('takes only the slots that run on that weekday', () => {
+    const odd = ev({ slot_ids: ['p10', 'sunday-slot'] });
+    const sch = getDailyScheduleWithOverrides(MON, slots, [], dayOptions(MON, none, [odd]));
+    expect(mergeDayRows(sch, [odd], slots).find((r) => r.type === 'event')).toMatchObject({ replacesSubjectIds: ['phys'] });
+  });
+});
+
+describe('events that count as OD', () => {
+  const od = ev({ slot_ids: ['m9', 'p10'], counts_as_od: true });
+  it('adds one OD record per taken slot, for that slot\'s subject', () => {
+    const out = logsWithEventOD([], [od], slots);
+    expect(out).toHaveLength(2);
+    expect(out.map((l) => [l.subject_id, l.status, l.date])).toEqual([['maths', 'od_pending', MON], ['phys', 'od_pending', MON]]);
+  });
+  it('only while you were present', () => {
+    expect(logsWithEventOD([], [{ ...od, status: 'absent' }], slots)).toHaveLength(0);
+  });
+  it('never for a plain event, and the real logs are untouched', () => {
+    const real: AttendanceLog[] = [{ subject_id: 'bio', date: MON, status: 'present' }];
+    expect(logsWithEventOD(real, [ev({ slot_ids: ['m9'] })], slots)).toBe(real);
+    const out = logsWithEventOD(real, [od], slots);
+    expect(out[0]).toBe(real[0]);
+    expect(real).toHaveLength(1);
+  });
+  it('ignores a slot that does not run that weekday or that date', () => {
+    const wrongDay = ev({ date: '2026-11-03', slot_ids: ['m9'], counts_as_od: true }); // Tuesday
+    expect(logsWithEventOD([], [wrongDay], slots)).toHaveLength(0);
+    const versioned: TimetableSlot[] = [{ ...slots[0], effective_to: '2026-10-31' }];
+    expect(logsWithEventOD([], [od], versioned)).toHaveLength(0);
+  });
+  it('they follow the "count OD as attended" choice, like any OD', () => {
+    const logs = logsWithEventOD([], [od], slots).filter((l) => l.subject_id === 'maths');
+    expect(calculateSubjectStats(logs, 75, 5, { includeOD: false })).toMatchObject({ attended: 0, totalConducted: 1 });
+    expect(calculateSubjectStats(logs, 75, 5, { includeOD: true })).toMatchObject({ attended: 1, totalConducted: 1 });
   });
 });

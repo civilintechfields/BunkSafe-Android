@@ -3,6 +3,7 @@ import { Plus, Repeat, Trash2 } from 'lucide-react';
 import type { Data } from '../hooks/useAttendance';
 import type { Subject } from '../hooks/useAttendance';
 import type { TimetableSlot } from '../lib/attendanceEngine';
+import { longDate } from './DayParts';
 import { DAY_NAMES, WEEK_ORDER } from '../lib/dayRules';
 import { Modal, btnDanger, btnGhost, btnPrimary, card, inputCls } from './ui';
 
@@ -22,18 +23,22 @@ const hhmm = (t: string) => t.slice(0, 5);
 
 type Target = { slot?: TimetableSlot; day: number | null; time: string };
 
-export default function TimetableGrid({ d }: { d: Data }) {
+/**
+ * `slots` = the timetable as it is on the day being viewed. `from` = the first date an edit applies to
+ * (null = the whole semester).
+ */
+export default function TimetableGrid({ d, slots, from }: { d: Data; slots: TimetableSlot[]; from: string | null }) {
   const [target, setTarget] = useState<Target | null>(null);
   const todayDow = new Date().getDay();
   const subjectOf = useMemo(() => new Map(d.subjects.map((s) => [s.id, s])), [d.subjects]);
 
-  const hasSlots = (dow: number) => d.slots.some((s) => s.day_of_week === dow);
+  const hasSlots = (dow: number) => slots.some((s) => s.day_of_week === dow);
   const days = WEEK_ORDER.filter((dow) => (dow >= 1 && dow <= 6) || hasSlots(dow) || d.weekdayRules.some((r) => r.day_of_week === dow));
   /** Weekend columns may repeat another day's timetable (read-only here). */
   const sourceDay = (dow: number) => d.weekdayRules.find((r) => r.day_of_week === dow)?.follows_dow ?? dow;
 
-  const cell = (dow: number, time: string) => d.slots.find((s) => s.day_of_week === sourceDay(dow) && hhmm(s.start_time) === time);
-  const times = [...new Set(days.flatMap((dow) => d.slots.filter((s) => s.day_of_week === sourceDay(dow)).map((s) => hhmm(s.start_time))))].sort();
+  const cell = (dow: number, time: string) => slots.find((s) => s.day_of_week === sourceDay(dow) && hhmm(s.start_time) === time);
+  const times = [...new Set(days.flatMap((dow) => slots.filter((s) => s.day_of_week === sourceDay(dow)).map((s) => hhmm(s.start_time))))].sort();
 
   // Consecutive periods of the same lab merge into one tall cell (rowSpan).
   const spans = useMemo(() => {
@@ -53,7 +58,7 @@ export default function TimetableGrid({ d }: { d: Data }) {
     });
     return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [d.slots, d.weekdayRules, d.subjects]);
+  }, [slots, d.weekdayRules, d.subjects]);
 
   if (!d.subjects.length) return <div className={`${card} text-center text-sm text-muted`}>Add a subject first, then build your timetable.</div>;
 
@@ -123,12 +128,12 @@ export default function TimetableGrid({ d }: { d: Data }) {
         </table>
       </div>
 
-      {target && <SlotModal d={d} target={target} subjects={d.subjects} onClose={() => setTarget(null)} />}
+      {target && <SlotModal d={d} target={target} subjects={d.subjects} from={from} onClose={() => setTarget(null)} />}
     </div>
   );
 }
 
-function SlotModal({ d, target, subjects, onClose }: { d: Data; target: Target; subjects: Subject[]; onClose: () => void }) {
+function SlotModal({ d, target, subjects, from, onClose }: { d: Data; target: Target; subjects: Subject[]; from: string | null; onClose: () => void }) {
   const editing = target.slot;
   const [day, setDay] = useState<number>(target.day ?? 1);
   const [time, setTime] = useState(target.time);
@@ -141,9 +146,9 @@ function SlotModal({ d, target, subjects, onClose }: { d: Data; target: Target; 
       const patch: { start_time?: string; subject_id?: string } = {};
       if (time !== hhmm(editing.start_time)) patch.start_time = time;
       if (subjectId !== editing.subject_id) patch.subject_id = subjectId;
-      if (Object.keys(patch).length) await d.updateSlot(editing.id, patch);
+      if (Object.keys(patch).length) await d.updateSlot(editing.id, patch, from);
     } else {
-      await d.addSlot(day, time, subjectId);
+      await d.addSlot(day, time, subjectId, from);
     }
     onClose();
   };
@@ -166,9 +171,14 @@ function SlotModal({ d, target, subjects, onClose }: { d: Data; target: Target; 
             {subjects.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </label>
+        <p className="text-xs text-muted">
+          {from
+            ? `Applies from ${longDate(from)} onwards. Days before that keep the timetable they had.`
+            : 'Applies to the whole semester, including days that have already passed.'}
+        </p>
         <div className="flex flex-wrap justify-between gap-2 pt-1">
           {editing ? (
-            <button className={btnDanger} disabled={busy} onClick={async () => { setBusy(true); await d.removeSlot(editing.id); onClose(); }}>
+            <button className={btnDanger} disabled={busy} onClick={async () => { setBusy(true); await d.removeSlot(editing.id, from); onClose(); }}>
               <Trash2 size={16} /> Remove
             </button>
           ) : <span />}

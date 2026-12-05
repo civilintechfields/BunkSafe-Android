@@ -7,7 +7,8 @@ import {
   type AttendanceLog, type SubjectConfig, type TimetableSlot,
 } from './attendanceEngine';
 import { resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
-import { dayOptions, type CustomEvent } from './customEvents';
+import { dayOptions, logsWithEventOD, type CustomEvent } from './customEvents';
+import type { Holiday } from './holidays';
 
 export interface NotifyPrefs {
   /** Master switch (also requires browser permission = granted). */
@@ -53,22 +54,25 @@ export interface SnapshotInput {
   dateOverrides: ReadonlyArray<DateOverride>;
   /** Custom events: a slot an event took over is not a class you still have to mark. */
   events?: ReadonlyArray<CustomEvent>;
+  /** Date-range holidays: classes that are not marked on those dates are not "unmarked". */
+  holidays?: ReadonlyArray<Holiday>;
 }
 
 /** Scheduled (non-cancelled) vs unmarked classes for one calendar day, honouring swapped days and working Saturdays. */
 export function dayCounts(iso: string, input: SnapshotInput): { total: number; unmarked: number } {
   const follow = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-  const schedule = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, follow, input.events));
+  const schedule = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, follow, input.events, input.holidays));
   const live = schedule.entries.filter((e) => !e.isCancelled);
   return { total: live.length, unmarked: live.filter((e) => e.status === 'unmarked').length };
 }
 
 /** Subjects that are below their minimum, or within NEAR_FOS_MARGIN of their FOS target. Worst first. */
 export function computeAlerts(input: SnapshotInput): AlertItem[] {
+  const statLogs = logsWithEventOD(input.logs, input.events ?? [], input.slots);
   const alerts: AlertItem[] = [];
   for (const s of input.subjects) {
     const st = calculateSubjectStats(
-      input.logs.filter((l) => l.subject_id === s.id),
+      statLogs.filter((l) => l.subject_id === s.id),
       s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight },
     );
     if (!st.hasData) continue;
@@ -83,6 +87,7 @@ export function computeAlerts(input: SnapshotInput): AlertItem[] {
 }
 
 export function buildSnapshot(input: SnapshotInput, now: Date = new Date()): Snapshot {
+  const statLogs = logsWithEventOD(input.logs, input.events ?? [], input.slots);
   const today = toISODate(now);
   const { total, unmarked } = dayCounts(today, input);
   return { date: today, unmarked, total, alerts: computeAlerts(input), updatedAt: now.getTime() };
@@ -197,7 +202,7 @@ export function planNotifications(
     for (let i = 0; i < Math.min(horizonDays, CLASS_DAYS); i++) {
       const iso = toISODate(addDays(now, i));
       const f = resolveFollow(iso, input.weekdayRules, input.dateOverrides);
-      const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events));
+      const sch = getDailyScheduleWithOverrides(iso, input.slots, input.logs, dayOptions(iso, f, input.events, input.holidays));
       sch.entries.forEach((e, idx) => {
         // only classes from the timetable that are still unmarked; a marked or cancelled class needs no nudge
         if (idx >= 100 || e.source !== 'TIMETABLE' || !e.slotId || !e.startTime || e.isCancelled || e.status !== 'unmarked') return;

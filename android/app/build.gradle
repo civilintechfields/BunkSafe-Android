@@ -9,7 +9,8 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes BUILD_NUMBER (GitHub run number) so every build has a higher versionCode and can update the last one.
         versionCode Integer.parseInt(System.getenv("BUILD_NUMBER") ?: "1")
-        versionName "1.0." + (System.getenv("BUILD_NUMBER") ?: "0")
+        // CI passes VERSION_NAME (chosen base + build number, e.g. 2.1.57). Local builds fall back to 1.0.<build>.
+        versionName System.getenv("VERSION_NAME") ?: ("1.0." + (System.getenv("BUILD_NUMBER") ?: "0"))
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

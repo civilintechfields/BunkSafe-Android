@@ -3,6 +3,7 @@ import { getDailyScheduleWithOverrides } from '../lib/attendanceEngine';
 import { resolveFollow } from '../lib/dayRules';
 import { dayOptions } from '../lib/customEvents';
 import { listenClassActions, type ClassAction } from '../lib/notify';
+import { takeWidgetActions } from '../lib/widget';
 import type { Data } from './useAttendance';
 
 const LABEL = { present: 'present', absent: 'absent', cancelled: 'cancelled' } as const;
@@ -24,7 +25,7 @@ export function useNotificationActions(d: Data) {
     while (queue.current.length) {
       const a = queue.current.shift()!;
       const f = resolveFollow(a.date, cur.weekdayRules, cur.dateOverrides);
-      const sch = getDailyScheduleWithOverrides(a.date, cur.slots, cur.logs, dayOptions(a.date, f, cur.events));
+      const sch = getDailyScheduleWithOverrides(a.date, cur.slots, cur.logs, dayOptions(a.date, f, cur.events, cur.holidays));
       const entry = sch.entries.find((e) => e.slotId === a.slotId);
       const name = cur.subjects.find((s) => s.id === a.subjectId)?.name ?? 'That class';
       if (!entry) { setNotice(`${name} is no longer in your timetable, so nothing was marked.`); continue; }
@@ -39,6 +40,18 @@ export function useNotificationActions(d: Data) {
     let off = () => {};
     void listenClassActions((a) => { queue.current.push(a); drain(); }).then((f) => { if (dead) f(); else off = f; });
     return () => { dead = true; off(); };
+  }, [drain]);
+
+  // Marks tapped on the home-screen widget wait natively until the app is next opened or brought back.
+  useEffect(() => {
+    const pull = async () => {
+      const list = await takeWidgetActions();
+      if (list.length) { queue.current.push(...list); drain(); }
+    };
+    void pull();
+    const onShow = () => { if (document.visibilityState === 'visible') void pull(); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => document.removeEventListener('visibilitychange', onShow);
   }, [drain]);
 
   useEffect(() => { drain(); }, [d.loading, d.semester, drain]);

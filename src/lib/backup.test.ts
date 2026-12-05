@@ -69,8 +69,8 @@ describe('slot links and events', () => {
     ...src,
     logs: [...src.logs, { subject_id: 's2', date: '2026-11-04', status: 'present' as const, is_override: true, slot_id: 'a' }],
     events: [
-      { date: '2026-11-05', title: 'Tata Steel visit', kind: 'visit' as const, status: 'present' as const, slot_id: 'b', start_time: null, notes: 'bus at 8' },
-      { date: '2026-11-06', title: 'Sports', kind: 'sports' as const, status: 'absent' as const, start_time: '15:00:00' },
+      { date: '2026-11-05', title: 'Tata Steel visit', kind: 'visit' as const, status: 'present' as const, slot_ids: ['b'], counts_as_od: true, start_time: null, notes: 'bus at 8' },
+      { date: '2026-11-06', title: 'Sports', kind: 'sports' as const, status: 'absent' as const, slot_ids: [] as string[], counts_as_od: false, start_time: '15:00:00' },
     ],
   };
 
@@ -80,8 +80,8 @@ describe('slot links and events', () => {
     expect(r.data.logs[2]).toMatchObject({ slot_id: 'a', is_override: true });
     expect(r.data.logs[0].slot_id).toBeNull();
     expect(r.data.events).toHaveLength(2);
-    expect(r.data.events[0]).toMatchObject({ title: 'Tata Steel visit', kind: 'visit', slot_id: 'b', notes: 'bus at 8' });
-    expect(r.data.events[1]).toMatchObject({ status: 'absent', start_time: '15:00', slot_id: null });
+    expect(r.data.events[0]).toMatchObject({ title: 'Tata Steel visit', kind: 'visit', slot_ids: ['b'], counts_as_od: true, notes: 'bus at 8' });
+    expect(r.data.events[1]).toMatchObject({ status: 'absent', start_time: '15:00', slot_ids: [], counts_as_od: false });
   });
 
   it('still reads old backups that have no events or slot links', () => {
@@ -114,8 +114,70 @@ describe('slot links and events', () => {
     const slotB = rows.slots[1].id;
     expect(rows.logs[2].slot_id).toBe(slotA);
     expect(rows.logs[0].slot_id).toBeNull();
-    expect(rows.events[0]).toMatchObject({ semester_id: 'SEM', slot_id: slotB, title: 'Tata Steel visit' });
+    expect(rows.events[0]).toMatchObject({ semester_id: 'SEM', slot_ids: [slotB], slot_id: slotB, counts_as_od: true, title: 'Tata Steel visit' });
+    expect(rows.events[1].slot_ids).toEqual([]);
     expect(rows.events[1].slot_id).toBeNull();
+  });
+});
+
+describe('timetable versions, holidays and multi-slot events', () => {
+  const versioned = {
+    ...src,
+    slots: [
+      { id: 'a', day_of_week: 1, start_time: '09:00', subject_id: 's1', effective_from: null, effective_to: '2026-11-30' },
+      { id: 'a2', day_of_week: 1, start_time: '09:00', subject_id: 's2', effective_from: '2026-12-01', effective_to: null },
+    ],
+    logs: [],
+    events: [{ date: '2026-11-05', title: 'Visit', kind: 'visit' as const, status: 'present' as const, slot_ids: ['a', 'a2', 'ghost'], counts_as_od: true }],
+    holidays: [{ start_date: '2026-11-09', end_date: '2026-11-13', label: 'Exam week' }],
+  };
+  const parsed = () => {
+    const r = parseBackup(JSON.stringify(buildBackup(versioned)));
+    if (!r.ok) throw new Error(r.error);
+    return r.data;
+  };
+
+  it('keeps both versions of a slot at the same day and time', () => {
+    const b = parsed();
+    expect(b.slots).toHaveLength(2);
+    expect(b.slots.map((x) => [x.effective_from, x.effective_to])).toEqual([[null, '2026-11-30'], ['2026-12-01', null]]);
+  });
+  it('round-trips holidays and multi-slot events, dropping unknown slots', () => {
+    const b = parsed();
+    expect(b.holidays).toEqual([{ start_date: '2026-11-09', end_date: '2026-11-13', label: 'Exam week' }]);
+    expect(b.events[0]).toMatchObject({ slot_ids: ['a', 'a2'], counts_as_od: true });
+  });
+  it('OD needs a slot: an event with none cannot count as OD', () => {
+    const b = buildBackup(versioned);
+    b.events[0].slot_ids = [];
+    const r = parseBackup(JSON.stringify(b));
+    expect(r.ok && r.data.events[0].counts_as_od).toBe(false);
+  });
+  it('reads a backup from before multi-slot events (single slot_id) and before holidays', () => {
+    const old = JSON.parse(JSON.stringify(buildBackup(versioned)));
+    old.events = [{ date: '2026-11-05', title: 'Seminar', kind: 'seminar', status: 'present', slot_id: 'a', start_time: null, notes: null }];
+    delete old.holidays;
+    for (const sl of old.slots) { delete sl.effective_from; delete sl.effective_to; }
+    old.slots = old.slots.slice(0, 1);
+    const r = parseBackup(JSON.stringify(old));
+    if (!r.ok) throw new Error(r.error);
+    expect(r.data.events[0]).toMatchObject({ slot_ids: ['a'], counts_as_od: false });
+    expect(r.data.holidays).toEqual([]);
+    expect(r.data.slots[0]).toMatchObject({ effective_from: null, effective_to: null });
+  });
+  it('rejects a backwards holiday', () => {
+    const b = buildBackup(versioned);
+    const bad = { ...b, holidays: [{ start_date: '2026-11-13', end_date: '2026-11-09', label: '' }] };
+    expect(parseBackup(JSON.stringify(bad)).ok).toBe(false);
+  });
+  it('remap rewires slot ids and carries versions and holidays', () => {
+    let n = 0;
+    const rows = remapBackup(parsed(), { semesterId: 'SEM', userId: 'U', newId: () => `id${++n}` });
+    const [s0, s1] = rows.slots;
+    expect(s0).toMatchObject({ effective_from: null, effective_to: '2026-11-30' });
+    expect(s1).toMatchObject({ effective_from: '2026-12-01', effective_to: null });
+    expect(rows.events[0]).toMatchObject({ slot_ids: [s0.id, s1.id], slot_id: s0.id, counts_as_od: true });
+    expect(rows.holidays[0]).toMatchObject({ semester_id: 'SEM', start_date: '2026-11-09', end_date: '2026-11-13', label: 'Exam week' });
   });
 });
 

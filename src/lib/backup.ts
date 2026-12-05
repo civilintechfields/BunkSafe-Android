@@ -5,6 +5,7 @@
  */
 import type { AttendanceStatus, SubjectCategory } from './attendanceEngine';
 import { isEventKind, type EventKind, type EventStatus } from './customEvents';
+import { isIsoDate } from './holidays';
 
 export const BACKUP_APP = 'bunksafe-backup';
 export const BACKUP_VERSION = 1;
@@ -13,7 +14,12 @@ export interface BackupSubject {
   id: string; name: string; category: SubjectCategory;
   min_attendance_pct: number; fos_buffer_pct: number; slot_weight: number;
 }
-export interface BackupSlot { id: string; day_of_week: number; start_time: string; subject_id: string }
+export interface BackupSlot {
+  id: string; day_of_week: number; start_time: string; subject_id: string;
+  /** The timetable version dates (see TimetableSlot). null = unbounded. */
+  effective_from: string | null; effective_to: string | null;
+}
+export interface BackupHoliday { start_date: string; end_date: string; label: string }
 export interface BackupLog {
   subject_id: string; date: string; status: AttendanceStatus; is_override: boolean; notes: string | null;
   /** Backup id of the timetable slot this record belongs to (a replaced class), else null. */
@@ -21,8 +27,8 @@ export interface BackupLog {
 }
 export interface BackupEvent {
   date: string; title: string; kind: EventKind; status: EventStatus;
-  /** Backup id of the timetable slot the event took over, else null. */
-  slot_id: string | null; start_time: string | null; notes: string | null;
+  /** Backup ids of the timetable slots the event took over. */
+  slot_ids: string[]; counts_as_od: boolean; start_time: string | null; notes: string | null;
 }
 export interface BackupData {
   app: typeof BACKUP_APP;
@@ -34,6 +40,8 @@ export interface BackupData {
   logs: BackupLog[];
   /** Custom events. Absent in backups made before events existed. */
   events: BackupEvent[];
+  /** Date-range holidays. Absent in older backups. */
+  holidays: BackupHoliday[];
   weekdayRules: { day_of_week: number; follows_dow: number }[];
   dateOverrides: { on_date: string; follows_dow: number }[];
 }
@@ -41,15 +49,19 @@ export interface BackupData {
 export interface BackupSource {
   semester: { name: string } | null;
   subjects: ReadonlyArray<BackupSubject>;
-  slots: ReadonlyArray<{ id: string; day_of_week: number; start_time: string; subject_id: string }>;
+  slots: ReadonlyArray<{
+    id: string; day_of_week: number; start_time: string; subject_id: string;
+    effective_from?: string | null; effective_to?: string | null;
+  }>;
   logs: ReadonlyArray<{
     subject_id: string; date: string; status: AttendanceStatus; is_override?: boolean; notes?: string | null;
     slot_id?: string | null;
   }>;
   events?: ReadonlyArray<{
     date: string; title: string; kind: EventKind; status: EventStatus;
-    slot_id?: string | null; start_time?: string | null; notes?: string | null;
+    slot_ids?: ReadonlyArray<string>; counts_as_od?: boolean; start_time?: string | null; notes?: string | null;
   }>;
+  holidays?: ReadonlyArray<{ start_date: string; end_date: string; label: string }>;
   weekdayRules: ReadonlyArray<{ day_of_week: number; follows_dow: number }>;
   dateOverrides: ReadonlyArray<{ on_date: string; follows_dow: number }>;
 }
@@ -64,15 +76,21 @@ export function buildBackup(s: BackupSource, now: Date = new Date()): BackupData
       id: x.id, name: x.name, category: x.category,
       min_attendance_pct: Number(x.min_attendance_pct), fos_buffer_pct: Number(x.fos_buffer_pct), slot_weight: Number(x.slot_weight),
     })),
-    slots: s.slots.map((x) => ({ id: x.id, day_of_week: x.day_of_week, start_time: x.start_time.slice(0, 5), subject_id: x.subject_id })),
+    slots: s.slots.map((x) => ({
+      id: x.id, day_of_week: x.day_of_week, start_time: x.start_time.slice(0, 5), subject_id: x.subject_id,
+      effective_from: x.effective_from ? x.effective_from.slice(0, 10) : null,
+      effective_to: x.effective_to ? x.effective_to.slice(0, 10) : null,
+    })),
     logs: s.logs.map((l) => ({
       subject_id: l.subject_id, date: l.date.slice(0, 10), status: l.status, is_override: !!l.is_override, notes: l.notes ?? null,
       slot_id: l.slot_id ?? null,
     })),
     events: (s.events ?? []).map((e) => ({
       date: e.date.slice(0, 10), title: e.title, kind: e.kind, status: e.status,
-      slot_id: e.slot_id ?? null, start_time: e.start_time ? e.start_time.slice(0, 5) : null, notes: e.notes ?? null,
+      slot_ids: [...(e.slot_ids ?? [])], counts_as_od: !!e.counts_as_od,
+      start_time: e.start_time ? e.start_time.slice(0, 5) : null, notes: e.notes ?? null,
     })),
+    holidays: (s.holidays ?? []).map((h) => ({ start_date: h.start_date.slice(0, 10), end_date: h.end_date.slice(0, 10), label: h.label })),
     weekdayRules: s.weekdayRules.map((r) => ({ day_of_week: r.day_of_week, follows_dow: r.follows_dow })),
     dateOverrides: s.dateOverrides.map((o) => ({ on_date: o.on_date.slice(0, 10), follows_dow: o.follows_dow })),
   };
@@ -126,12 +144,14 @@ export function parseBackup(text: string): ParseResult {
       || typeof x.subject_id !== 'string') return { ok: false, error: 'A timetable slot in the backup is invalid.' };
     if (!ids.has(x.subject_id)) continue; // orphan: drop silently, it could never be restored
     const t = x.start_time.slice(0, 5);
-    const k = `${x.day_of_week}|${t}`;
-    if (seenSlot.has(k)) continue; // one subject per start time per day
+    const from = isIsoDate(x.effective_from) ? x.effective_from.slice(0, 10) : null;
+    const to = isIsoDate(x.effective_to) ? x.effective_to.slice(0, 10) : null;
+    const k = `${x.day_of_week}|${t}|${from ?? ''}`;
+    if (seenSlot.has(k)) continue; // one subject per start time per day (per timetable version)
     seenSlot.add(k);
     const slotId = typeof x.id === 'string' ? x.id : k;
     slotIds.add(slotId);
-    slots.push({ id: slotId, day_of_week: x.day_of_week, start_time: t, subject_id: x.subject_id });
+    slots.push({ id: slotId, day_of_week: x.day_of_week, start_time: t, subject_id: x.subject_id, effective_from: from, effective_to: to });
   }
 
   const logs: BackupLog[] = [];
@@ -147,6 +167,18 @@ export function parseBackup(text: string): ParseResult {
   }
 
   // Events are optional: backups made before this feature simply have none.
+  const holidays: BackupHoliday[] = [];
+  if (raw.holidays !== undefined && !Array.isArray(raw.holidays)) return { ok: false, error: 'The holidays in the backup are invalid.' };
+  for (const x of (raw.holidays as unknown[] | undefined) ?? []) {
+    if (!isObj(x) || !isIsoDate(x.start_date) || !isIsoDate(x.end_date) || x.end_date.slice(0, 10) < x.start_date.slice(0, 10)) {
+      return { ok: false, error: 'A holiday in the backup is invalid.' };
+    }
+    holidays.push({
+      start_date: x.start_date.slice(0, 10), end_date: x.end_date.slice(0, 10),
+      label: typeof x.label === 'string' ? x.label.slice(0, 80) : '',
+    });
+  }
+
   const events: BackupEvent[] = [];
   if (raw.events !== undefined && !Array.isArray(raw.events)) return { ok: false, error: 'The events in the backup are invalid.' };
   for (const x of (raw.events as unknown[] | undefined) ?? []) {
@@ -155,9 +187,12 @@ export function parseBackup(text: string): ParseResult {
       || (x.status !== 'present' && x.status !== 'absent')) {
       return { ok: false, error: 'An event in the backup is invalid.' };
     }
+    // `slot_ids` is current; `slot_id` (a single slot) is what backups from before multi-slot events have
+    const rawIds: unknown[] = Array.isArray(x.slot_ids) ? x.slot_ids : typeof x.slot_id === 'string' ? [x.slot_id] : [];
+    const evSlots = [...new Set(rawIds.filter((v): v is string => typeof v === 'string' && slotIds.has(v)))];
     events.push({
       date: x.date.slice(0, 10), title: x.title.trim().slice(0, 120), kind: x.kind, status: x.status,
-      slot_id: typeof x.slot_id === 'string' && slotIds.has(x.slot_id) ? x.slot_id : null,
+      slot_ids: evSlots, counts_as_od: x.counts_as_od === true && evSlots.length > 0,
       start_time: typeof x.start_time === 'string' && TIME.test(x.start_time) ? x.start_time.slice(0, 5) : null,
       notes: typeof x.notes === 'string' && x.notes ? x.notes : null,
     });
@@ -188,7 +223,7 @@ export function parseBackup(text: string): ParseResult {
     ok: true,
     data: {
       app: BACKUP_APP, version: raw.version, exportedAt: typeof raw.exportedAt === 'string' ? raw.exportedAt : '',
-      semester: { name }, subjects, slots, logs, events, weekdayRules, dateOverrides,
+      semester: { name }, subjects, slots, logs, events, holidays, weekdayRules, dateOverrides,
     },
   };
 }
@@ -199,6 +234,7 @@ export interface RestoreRows {
   slots: Record<string, unknown>[];
   logs: Record<string, unknown>[];
   events: Record<string, unknown>[];
+  holidays: Record<string, unknown>[];
   weekdayRules: Record<string, unknown>[];
   dateOverrides: Record<string, unknown>[];
 }
@@ -220,7 +256,10 @@ export function remapBackup(
   const slots = b.slots.map((x) => {
     const id = ctx.newId();
     slotMap.set(x.id, id);
-    return { id, semester_id: ctx.semesterId, day_of_week: x.day_of_week, start_time: x.start_time, subject_id: map.get(x.subject_id)! };
+    return {
+      id, semester_id: ctx.semesterId, day_of_week: x.day_of_week, start_time: x.start_time, subject_id: map.get(x.subject_id)!,
+      effective_from: x.effective_from, effective_to: x.effective_to,
+    };
   });
   return {
     semesterName: b.semester.name,
@@ -232,8 +271,12 @@ export function remapBackup(
     })),
     events: b.events.map((e) => ({
       id: ctx.newId(), semester_id: ctx.semesterId, date: e.date, title: e.title, kind: e.kind, status: e.status,
-      slot_id: e.slot_id ? slotMap.get(e.slot_id) ?? null : null, start_time: e.start_time, notes: e.notes,
+      slot_ids: e.slot_ids.flatMap((id) => (slotMap.has(id) ? [slotMap.get(id)!] : [])),
+      // kept for databases that only have migration 003: the first slot
+      slot_id: e.slot_ids.length ? slotMap.get(e.slot_ids[0]) ?? null : null,
+      counts_as_od: e.counts_as_od, start_time: e.start_time, notes: e.notes,
     })),
+    holidays: b.holidays.map((h) => ({ id: ctx.newId(), semester_id: ctx.semesterId, start_date: h.start_date, end_date: h.end_date, label: h.label })),
     weekdayRules: b.weekdayRules.map((r) => ({ id: ctx.newId(), semester_id: ctx.semesterId, day_of_week: r.day_of_week, follows_dow: r.follows_dow })),
     dateOverrides: b.dateOverrides.map((o) => ({ id: ctx.newId(), semester_id: ctx.semesterId, on_date: o.on_date, follows_dow: o.follows_dow })),
   };

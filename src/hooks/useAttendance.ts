@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
+import { activeSlots, slotActiveOn, toISODate } from '../lib/attendanceEngine';
 import type {
   AttendanceLog,
   AttendanceStatus,
@@ -8,7 +9,8 @@ import type {
   TimetableSlot,
 } from '../lib/attendanceEngine';
 import type { DateOverride, WeekdayRule } from '../lib/dayRules';
-import { normalizeEvent, type CustomEvent, type EventStatus, type NewEvent } from '../lib/customEvents';
+import { logsWithEventOD, normalizeEvent, type CustomEvent, type EventStatus, type NewEvent } from '../lib/customEvents';
+import { normalizeHoliday, type Holiday, type NewHoliday } from '../lib/holidays';
 import { cacheKey, kvDeleteMany, kvGetMany, kvSetMany, outboxKey } from '../lib/offlineStore';
 import { chunk, remapBackup, type BackupData } from '../lib/backup';
 import { isRetryable, newId, runOp, type NewOp, type Op, type OpResult } from '../lib/offlineSync';
@@ -49,10 +51,14 @@ interface Snap {
   events: CustomEvent[];
   /** false until migration 003 (replace-a-class + custom events) has been run; the app works without it. */
   eventsReady: boolean;
+  /** Date-range holidays. */
+  holidays: Holiday[];
+  /** false until migration 004 (timetable versions, holiday ranges, OD events) has been run. */
+  v4Ready: boolean;
 }
 const EMPTY: Snap = {
   semester: null, subjects: [], slots: [], logs: [], weekdayRules: [], dateOverrides: [], rulesReady: true,
-  events: [], eventsReady: true,
+  events: [], eventsReady: true, holidays: [], v4Ready: true,
 };
 
 const PULL_EVERY_MS = 60_000;
@@ -81,13 +87,14 @@ async function fetchAll(userId: string): Promise<Fetched> {
     semId = c.data.id as string;
   }
 
-  const [sem, sub, sl, wr, dov, ev] = await Promise.all([
+  const [sem, sub, sl, wr, dov, ev, hol] = await Promise.all([
     supabase.from('semesters').select('id,name').eq('id', semId).single(),
     supabase.from('subjects').select('*').eq('semester_id', semId).order('name'),
     supabase.from('timetable_slots').select('*').eq('semester_id', semId),
     supabase.from('weekday_rules').select('*').eq('semester_id', semId),
     supabase.from('date_overrides').select('*').eq('semester_id', semId),
     supabase.from('custom_events').select('*').eq('semester_id', semId),
+    supabase.from('holidays').select('*').eq('semester_id', semId),
   ]);
   const bad = [sem, sub, sl].find((r) => r.error);
   if (bad?.error) return fail(bad.error, bad.status);
@@ -116,6 +123,8 @@ async function fetchAll(userId: string): Promise<Fetched> {
 
   // Events are optional too: without migration 003 the table is missing and the feature stays off.
   if (ev.error && !isMissingTable(ev.error)) return fail(ev.error, ev.status);
+  // Holidays, timetable versions and OD events arrive together with migration 004.
+  if (hol.error && !isMissingTable(hol.error)) return fail(hol.error, hol.status);
 
   return {
     ok: true,
@@ -129,6 +138,8 @@ async function fetchAll(userId: string): Promise<Fetched> {
       rulesReady: !ruleErr,
       events: ev.error ? [] : (ev.data as Record<string, unknown>[]).map(normalizeEvent),
       eventsReady: !ev.error,
+      holidays: hol.error ? [] : (hol.data as Record<string, unknown>[]).map(normalizeHoliday),
+      v4Ready: !hol.error,
     },
   };
 }
@@ -341,12 +352,34 @@ export function useAttendance(userId: string) {
   };
 
   // -------------------------------------------------------------- events
+  /** What goes to the database. `slot_id` (first slot) keeps working without migration 004. */
+  const eventColumns = (e: Partial<NewEvent>): Record<string, unknown> => {
+    const v4 = snapRef.current.v4Ready;
+    return {
+      ...(e.date !== undefined ? { date: e.date } : {}),
+      ...(e.title !== undefined ? { title: e.title } : {}),
+      ...(e.kind !== undefined ? { kind: e.kind } : {}),
+      ...(e.status !== undefined ? { status: e.status } : {}),
+      ...(e.start_time !== undefined ? { start_time: e.start_time } : {}),
+      ...(e.notes !== undefined ? { notes: e.notes } : {}),
+      ...(e.slot_ids !== undefined ? { slot_id: e.slot_ids[0] ?? null, ...(v4 ? { slot_ids: e.slot_ids } : {}) } : {}),
+      ...(e.counts_as_od !== undefined && v4 ? { counts_as_od: e.counts_as_od } : {}),
+    };
+  };
+
   const addEvent = async (input: NewEvent): Promise<boolean> => {
     const sem = snapRef.current.semester;
     if (!sem || !snapRef.current.eventsReady) return false;
     const row: CustomEvent = { ...input, id: newId() };
     commit((s) => ({ ...s, events: [...s.events, row] }),
-      [{ kind: 'upsert', table: 'custom_events', row: { ...row, semester_id: sem.id } }]);
+      [{ kind: 'upsert', table: 'custom_events', row: { id: row.id, semester_id: sem.id, ...eventColumns(input) } }]);
+    return true;
+  };
+
+  /** Edits an event in place (title, kind, status, note, time, OD, slots). */
+  const updateEvent = async (id: string, patch: Partial<NewEvent>): Promise<boolean> => {
+    commit((s) => ({ ...s, events: s.events.map((e) => (e.id === id ? { ...e, ...patch } : e)) }),
+      [{ kind: 'update', table: 'custom_events', match: { id }, patch: eventColumns(patch) }]);
     return true;
   };
 
@@ -360,6 +393,28 @@ export function useAttendance(userId: string) {
     if (!gone.size) return true;
     commit((s) => ({ ...s, events: s.events.filter((e) => !gone.has(e.id)) }),
       [...gone].map((id) => ({ kind: 'delete' as const, table: 'custom_events', match: { id } })));
+    return true;
+  };
+
+  // ------------------------------------------------------------ holidays
+  const addHoliday = async (h: NewHoliday): Promise<boolean> => {
+    const sem = snapRef.current.semester;
+    if (!sem || !snapRef.current.v4Ready) return false;
+    const row: Holiday = { ...h, id: newId() };
+    commit((x) => ({ ...x, holidays: [...x.holidays, row] }),
+      [{ kind: 'upsert', table: 'holidays', row: { ...row, semester_id: sem.id } }]);
+    return true;
+  };
+
+  const updateHoliday = async (id: string, patch: Partial<NewHoliday>): Promise<boolean> => {
+    commit((x) => ({ ...x, holidays: x.holidays.map((h) => (h.id === id ? { ...h, ...patch } : h)) }),
+      [{ kind: 'update', table: 'holidays', match: { id }, patch: { ...patch } }]);
+    return true;
+  };
+
+  const removeHoliday = async (id: string): Promise<boolean> => {
+    commit((x) => ({ ...x, holidays: x.holidays.filter((h) => h.id !== id) }),
+      [{ kind: 'delete', table: 'holidays', match: { id } }]);
     return true;
   };
 
@@ -390,37 +445,75 @@ export function useAttendance(userId: string) {
   };
 
   // --------------------------------------------------------------- slots
-  const addSlot = async (day_of_week: number, start_time: string, subject_id: string) => {
-    const sem = snapRef.current.semester;
+  // `from` = the first date the change applies to. null/undefined = the whole semester (the past
+  // changes too). With a date, the old slot ends the day before and a new one starts, so days
+  // already behind you keep the timetable they actually had. Needs migration 004.
+  const dayBefore = (iso: string) => {
+    const d = new Date(+iso.slice(0, 4), +iso.slice(5, 7) - 1, +iso.slice(8, 10) - 1);
+    return toISODate(d);
+  };
+
+  const addSlot = async (day_of_week: number, start_time: string, subject_id: string, from?: string | null) => {
+    const { semester: sem, v4Ready, slots } = snapRef.current;
     if (!sem) return;
-    if (snapRef.current.slots.some((x) => x.day_of_week === day_of_week && sameTime(x.start_time, start_time))) {
+    const when = from && v4Ready ? from : null;
+    if (slots.some((x) => x.day_of_week === day_of_week && sameTime(x.start_time, start_time) && slotActiveOn(x, when ?? toISODate(new Date())))) {
       setError('There is already a slot at that time on that day.');
       return;
     }
-    const row = { id: newId(), semester_id: sem.id, day_of_week, start_time, subject_id };
+    const row = { id: newId(), semester_id: sem.id, day_of_week, start_time, subject_id, ...(when ? { effective_from: when } : {}) };
     commit((s) => ({ ...s, slots: [...s.slots, row] }), [{ kind: 'upsert', table: 'timetable_slots', row: { ...row } }]);
   };
 
-  const updateSlot = async (id: string, patch: Partial<Pick<TimetableSlot, 'start_time' | 'subject_id'>>) => {
-    const cur = snapRef.current.slots.find((x) => x.id === id);
+  const updateSlot = async (id: string, patch: Partial<Pick<TimetableSlot, 'start_time' | 'subject_id'>>, from?: string | null) => {
+    const { semester: sem, v4Ready, slots } = snapRef.current;
+    const cur = slots.find((x) => x.id === id);
     if (!cur) return;
-    if (patch.start_time && snapRef.current.slots.some(
-      (x) => x.id !== id && x.day_of_week === cur.day_of_week && sameTime(x.start_time, patch.start_time!),
+    const starts = cur.effective_from?.slice(0, 10) ?? null;
+    const inPlace = !sem || !v4Ready || !from || (starts !== null && starts >= from);
+    const checkDate = inPlace ? toISODate(new Date()) : from!;
+    if (patch.start_time && slots.some(
+      (x) => x.id !== id && x.day_of_week === cur.day_of_week && sameTime(x.start_time, patch.start_time!) && slotActiveOn(x, checkDate),
     )) {
       setError('There is already a slot at that time on that day.');
       return;
     }
-    commit((s) => ({ ...s, slots: s.slots.map((x) => (x.id === id ? { ...x, ...patch } : x)) }),
-      [{ kind: 'update', table: 'timetable_slots', match: { id }, patch: { ...patch } }]);
+    if (inPlace) {
+      commit((s) => ({ ...s, slots: s.slots.map((x) => (x.id === id ? { ...x, ...patch } : x)) }),
+        [{ kind: 'update', table: 'timetable_slots', match: { id }, patch: { ...patch } }]);
+      return;
+    }
+    // end the old slot the day before, start a copy with the change
+    const ends = dayBefore(from!);
+    const copy = {
+      id: newId(), semester_id: sem.id, day_of_week: cur.day_of_week,
+      start_time: patch.start_time ?? cur.start_time, subject_id: patch.subject_id ?? cur.subject_id,
+      effective_from: from!, effective_to: cur.effective_to ?? null,
+    };
+    commit((s) => ({ ...s, slots: [...s.slots.map((x) => (x.id === id ? { ...x, effective_to: ends } : x)), copy] }),
+      [
+        { kind: 'update', table: 'timetable_slots', match: { id }, patch: { effective_to: ends } },
+        { kind: 'upsert', table: 'timetable_slots', row: { ...copy } },
+      ]);
   };
 
-  const removeSlot = async (id: string) => {
+  const removeSlot = async (id: string, from?: string | null) => {
+    const { v4Ready, slots } = snapRef.current;
+    const cur = slots.find((x) => x.id === id);
+    const starts = cur?.effective_from?.slice(0, 10) ?? null;
+    if (cur && v4Ready && from && !(starts !== null && starts >= from)) {
+      // end it the day before `from`; earlier days keep it
+      const ends = dayBefore(from);
+      commit((s) => ({ ...s, slots: s.slots.map((x) => (x.id === id ? { ...x, effective_to: ends } : x)) }),
+        [{ kind: 'update', table: 'timetable_slots', match: { id }, patch: { effective_to: ends } }]);
+      return;
+    }
     commit((s) => ({
       ...s,
       slots: s.slots.filter((x) => x.id !== id),
-      // the server sets slot_id to null on records/events that pointed at this slot; mirror that here
+      // the server sets slot_id to null on records that pointed at this slot; mirror that here
       logs: s.logs.map((l) => (l.slot_id === id ? { ...l, slot_id: null } : l)),
-      events: s.events.map((e) => (e.slot_id === id ? { ...e, slot_id: null } : e)),
+      events: s.events.map((e) => (e.slot_ids.includes(id) ? { ...e, slot_ids: e.slot_ids.filter((x) => x !== id) } : e)),
     }), [{ kind: 'delete', table: 'timetable_slots', match: { id } }]);
   };
 
@@ -487,7 +580,7 @@ export function useAttendance(userId: string) {
     const clearSlots = replaceSlots && slots.length > 0;
     if (clearSlots) ops.push({ kind: 'delete', table: 'timetable_slots', match: { semester_id: semester.id } });
 
-    const taken = new Set((replaceSlots ? [] : slots).map((x) => `${x.day_of_week}|${x.start_time.slice(0, 5)}`));
+    const taken = new Set((replaceSlots ? [] : activeSlots(slots, toISODate(new Date()))).map((x) => `${x.day_of_week}|${x.start_time.slice(0, 5)}`));
     const rows: (TimetableSlot & { semester_id: string })[] = [];
     for (const sl of newSlots) {
       const subj = byName.get(key(sl.subject));
@@ -503,7 +596,7 @@ export function useAttendance(userId: string) {
       subjects: [...s.subjects, ...created],
       slots: [...(clearSlots ? [] : s.slots), ...rows],
       logs: clearSlots ? s.logs.map((l) => (l.slot_id ? { ...l, slot_id: null } : l)) : s.logs,
-      events: clearSlots ? s.events.map((e) => (e.slot_id ? { ...e, slot_id: null } : e)) : s.events,
+      events: clearSlots ? s.events.map((e) => (e.slot_ids.length ? { ...e, slot_ids: [], counts_as_od: false } : e)) : s.events,
     }), ops);
     return { subjectsAdded: created.length, slotsAdded: rows.length, slotsSkipped: newSlots.length - rows.length };
   };
@@ -514,7 +607,7 @@ export function useAttendance(userId: string) {
     if (!old) return;
     const next: Semester = { id: newId(), name: name.trim() || 'New Semester' };
     commit(
-      (s) => ({ ...EMPTY, semester: next, rulesReady: s.rulesReady, eventsReady: s.eventsReady }),
+      (s) => ({ ...EMPTY, semester: next, rulesReady: s.rulesReady, eventsReady: s.eventsReady, v4Ready: s.v4Ready }),
       [
         { kind: 'upsert', table: 'semesters', row: { id: next.id, user_id: userId, name: next.name } },
         { kind: 'upsert', table: 'profiles', row: { id: userId, active_semester_id: next.id } },
@@ -526,7 +619,7 @@ export function useAttendance(userId: string) {
   // -------------------------------------------------------------- restore
   /** Replaces the active semester's contents with a validated backup (fresh ids), offline-safe. */
   const restoreBackup = async (b: BackupData): Promise<boolean> => {
-    const { semester, rulesReady, eventsReady } = snapRef.current;
+    const { semester, rulesReady, eventsReady, v4Ready } = snapRef.current;
     if (!semester) return false;
     const rows = remapBackup(b, { semesterId: semester.id, userId, newId });
     const ops: NewOp[] = [
@@ -537,24 +630,33 @@ export function useAttendance(userId: string) {
       ops.push({ kind: 'delete', table: 'date_overrides', match: { semester_id: semester.id } });
     }
     if (eventsReady) ops.push({ kind: 'delete', table: 'custom_events', match: { semester_id: semester.id } });
+    if (v4Ready) ops.push({ kind: 'delete', table: 'holidays', match: { semester_id: semester.id } });
     // without migration 003 the slot_id column does not exist yet, so leave it out
     const logRows = eventsReady ? rows.logs : rows.logs.map(({ slot_id: _slot, ...rest }) => rest);
+    // without migration 004 only today's timetable can be kept (versions would clash), without the new columns
+    const slotRows = v4Ready ? rows.slots : rows.slots
+      .filter((x) => slotActiveOn(x as unknown as TimetableSlot, toISODate(new Date())))
+      .map(({ effective_from: _f, effective_to: _t, ...rest }) => rest);
+    const eventRows = v4Ready ? rows.events : rows.events.map(({ slot_ids: _s, counts_as_od: _o, ...rest }) => rest);
     const add = (table: string, list: Record<string, unknown>[]) =>
       chunk(list, 500).forEach((part) => ops.push({ kind: 'upsert', table, row: part }));
     add('subjects', rows.subjects);
-    add('timetable_slots', rows.slots);
+    add('timetable_slots', slotRows);
     add('attendance_logs', logRows);
-    if (eventsReady) add('custom_events', rows.events);
+    if (eventsReady) add('custom_events', eventRows);
+    if (v4Ready) add('holidays', rows.holidays);
     if (rulesReady) { add('weekday_rules', rows.weekdayRules); add('date_overrides', rows.dateOverrides); }
     ops.push({ kind: 'update', table: 'semesters', match: { id: semester.id }, patch: { name: rows.semesterName } });
 
     commit(() => ({
       semester: { id: semester.id, name: rows.semesterName },
       subjects: rows.subjects as unknown as Subject[],
-      slots: rows.slots as unknown as TimetableSlot[],
+      slots: slotRows as unknown as TimetableSlot[],
       logs: logRows as unknown as AttendanceLog[],
-      events: eventsReady ? (rows.events as unknown as CustomEvent[]) : [],
+      events: eventsReady ? (eventRows as unknown as CustomEvent[]) : [],
       eventsReady,
+      holidays: v4Ready ? (rows.holidays as unknown as Holiday[]) : [],
+      v4Ready,
       weekdayRules: rulesReady ? (rows.weekdayRules as unknown as WeekdayRule[]) : [],
       dateOverrides: rulesReady ? (rows.dateOverrides as unknown as DateOverride[]) : [],
       rulesReady,
@@ -577,12 +679,16 @@ export function useAttendance(userId: string) {
     if (r.error) await supabase.auth.signOut({ scope: 'local' }); // offline: just forget the session here
   };
 
+  /** Logs for every percentage: your records plus the OD that "counts as OD" events add. */
+  const statLogs = useMemo(() => logsWithEventOD(snap.logs, snap.events, snap.slots), [snap.logs, snap.events, snap.slots]);
+
   return {
     semester: snap.semester, subjects: snap.subjects, slots: snap.slots, logs: snap.logs,
     loading, error, clearError: () => setError(null),
     weekdayRules: snap.weekdayRules, dateOverrides: snap.dateOverrides, rulesReady: snap.rulesReady,
     setWeekdayRule, setDateOverride,
-    events: snap.events, eventsReady: snap.eventsReady, replaceSlot, addEvent, setEventStatus, deleteEvents,
+    events: snap.events, eventsReady: snap.eventsReady, replaceSlot, addEvent, updateEvent, setEventStatus, deleteEvents,
+    holidays: snap.holidays, v4Ready: snap.v4Ready, addHoliday, updateHoliday, removeHoliday, statLogs,
     addLogs, setStatus, deleteLog, deleteLogs, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
     sync: { online, pending, syncing, lastSynced, syncNow: () => sync(true) },
     signOut,

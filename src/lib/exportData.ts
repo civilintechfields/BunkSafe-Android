@@ -3,11 +3,12 @@
  * the PDF is drawn in pdfReport.ts and delivered by saveFile.ts.
  */
 import {
-  calculateOverallStats, calculateSubjectStats, getDailyScheduleWithOverrides,
+  calculateOverallStats, calculateSubjectStats, getDailyScheduleWithOverrides, slotActiveOn, toISODate,
   type AttendanceLog, type AttendanceStatus, type SubjectCategory, type TimetableSlot,
 } from './attendanceEngine';
 import { DAY_NAMES, resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
-import { dayOptions, kindLabel, type CustomEvent } from './customEvents';
+import { dayOptions, kindLabel, logsWithEventOD, type CustomEvent } from './customEvents';
+import type { Holiday } from './holidays';
 
 export interface ExportSubject {
   id: string; name: string; category: SubjectCategory;
@@ -20,8 +21,9 @@ export interface ExportInput {
   logs: ReadonlyArray<AttendanceLog>;
   weekdayRules: ReadonlyArray<WeekdayRule>;
   dateOverrides: ReadonlyArray<DateOverride>;
-  /** Custom events (seminar, sports...). They appear in the register but never in any percentage. */
+  /** Custom events (seminar, sports...). They appear in the register; only OD events touch a percentage. */
   events?: ReadonlyArray<CustomEvent>;
+  holidays?: ReadonlyArray<Holiday>;
 }
 
 export const STATUS_LABEL: Record<AttendanceStatus, string> = {
@@ -56,7 +58,7 @@ export function recordRows(input: ExportInput): RecordRow[] {
   const rows: RecordRow[] = [];
   for (const date of [...byDate.keys()].sort()) {
     const f = resolveFollow(date, input.weekdayRules, input.dateOverrides);
-    const sch = getDailyScheduleWithOverrides(date, input.slots, byDate.get(date)!, dayOptions(date, f, events));
+    const sch = getDailyScheduleWithOverrides(date, input.slots, byDate.get(date)!, dayOptions(date, f, events, input.holidays));
     for (const e of sch.entries) {
       if (!e.log) continue;
       const s = subj.get(e.subjectId);
@@ -68,12 +70,14 @@ export function recordRows(input: ExportInput): RecordRow[] {
     }
     for (const ev of events) {
       if (ev.date.slice(0, 10) !== date) continue;
-      const slot = ev.slot_id ? input.slots.find((x) => x.id === ev.slot_id) : undefined;
+      const taken = ev.slot_ids.map((id) => input.slots.find((x) => x.id === id)).filter((x): x is NonNullable<typeof x> => !!x)
+        .sort((a, b) => a.start_time.localeCompare(b.start_time));
       rows.push({
         date, weekday: weekdayOf(date),
-        time: (slot ? slot.start_time : ev.start_time ?? '').slice(0, 5), subject: ev.title,
-        category: `Event: ${kindLabel(ev.kind)}`, status: ev.status === 'present' ? 'Present' : 'Absent',
-        extra: !slot, notes: ev.notes ?? '',
+        time: (taken.length ? taken[0].start_time : ev.start_time ?? '').slice(0, 5), subject: ev.title,
+        category: `Event: ${kindLabel(ev.kind)}${ev.counts_as_od ? ' (OD)' : ''}`,
+        status: ev.status === 'present' ? 'Present' : 'Absent',
+        extra: !taken.length, notes: ev.notes ?? '',
       });
     }
   }
@@ -102,9 +106,10 @@ export interface SummaryRow {
 }
 
 export function summaryRows(input: ExportInput): SummaryRow[] {
+  const logs = logsWithEventOD(input.logs, input.events ?? [], input.slots);
   return input.subjects.map((s) => {
     const st = calculateSubjectStats(
-      input.logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight },
+      logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight },
     );
     return {
       name: s.name, category: s.category, attended: st.attended, conducted: st.totalConducted,
@@ -116,8 +121,9 @@ export function summaryRows(input: ExportInput): SummaryRow[] {
 }
 
 export function overallPct(input: ExportInput): number | null {
+  const logs = logsWithEventOD(input.logs, input.events ?? [], input.slots);
   return calculateOverallStats(
-    input.subjects.map((s) => ({ subject: s, logs: input.logs.filter((l) => l.subject_id === s.id) })), false,
+    input.subjects.map((s) => ({ subject: s, logs: logs.filter((l) => l.subject_id === s.id) })), false,
   ).overall.pooledPercentage;
 }
 
@@ -167,7 +173,8 @@ export function timetableIcs(input: ExportInput, o: IcsOptions): string {
   for (let dow = 0; dow < 7; dow++) {
     const source = input.weekdayRules.find((r) => r.day_of_week === dow)?.follows_dow ?? dow;
     const first = new Date(from.getFullYear(), from.getMonth(), from.getDate() + ((dow - from.getDay() + 7) % 7));
-    for (const sl of input.slots.filter((x) => x.day_of_week === source)) {
+    // only the timetable that applies from the start date (older versions are history)
+    for (const sl of input.slots.filter((x) => x.day_of_week === source && slotActiveOn(x, toISODate(from)))) {
       const s = subj.get(sl.subject_id);
       if (!s) continue;
       const [h, m] = sl.start_time.split(':').map(Number);

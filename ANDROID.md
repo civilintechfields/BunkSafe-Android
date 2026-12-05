@@ -21,8 +21,19 @@ and publishes it under **Releases**. Reminders are scheduled with Android itself
 
 4. **Push to `main`** (or Actions > Build Android APK > Run workflow). After ~5 minutes the APK appears in **Releases**.
 
+## Choosing the release version
+
+The version is `<base>.<build number>`, for example `2.1.57`. You choose the base:
+
+- **One-off:** Actions > Build Android APK > Run workflow, then type a version such as `2.0` or `2.1` (and optional release notes).
+- **For every push:** edit the `VERSION` file in the repo root (it contains `1.0` by default). Pushes to `main` use it.
+
+The build number is added automatically and always increases, even when you change the base (say from `1.0` to `2.0`),
+so installed apps still see the new release as an update. Settings shows the installed version at the bottom of the Account card.
+Valid bases are one to three numbers separated by dots (`2`, `2.1`, `2.1.3`). Anything else stops the build with a clear error.
+
 ## Installing and updating
-- Open the latest release on your phone, download `BunkSafe-1.0.N.apk`, tap it, and allow "Install unknown apps" for your browser once.
+- Open the latest release on your phone, download `BunkSafe-<version>.apk`, tap it, and allow "Install unknown apps" for your browser once.
 - Every later push builds `N+1`. Open the installed app: a banner says "A new version of SafeBunk is available!". **Update Now** opens the download; tapping the APK updates in place and keeps your login.
 - Android never allows silent self-updates for apps outside the Play Store, so that one tap on the downloaded file is unavoidable.
 
@@ -50,3 +61,27 @@ and publishes it under **Releases**. Reminders are scheduled with Android itself
 - Some phones (Xiaomi, Oppo, Vivo, Realme, OnePlus) kill background apps. If reminders are late, set BunkSafe to "No restrictions" under Battery.
 - Build locally: `npm run android:sync && npm run android:open` (Android Studio).
 - The website (`safebunk.myhosting.id`) and its PWA update banner keep working as before; the Android build skips the service worker.
+
+## Home-screen widget
+
+Long-press the home screen, choose **Widgets**, then **BunkSafe: today**. It lists today's classes (up to 5)
+with **P** (present) and **A** (absent) buttons and your overall percentage.
+
+- The app gives the widget a small snapshot of today every time your data changes, so it works with the app closed.
+- A tap updates the widget immediately and is queued. The app saves the mark the next time you open it or bring it
+  back to the screen (only the app can write to the database and the offline store).
+- Only classes in a timetable slot appear, because those are the ones a tap can identify. Extra classes and events are
+  marked inside the app. On a holiday the widget says so and shows nothing to mark.
+- After midnight the widget asks you to open the app until it has today's classes.
+
+The native code is `android/app/src/main/java/id/myhosting/safebunk/`: `BunkWidgetProvider.java` (drawing and taps),
+`BunkWidgetPlugin.java` (the bridge to the web app) and the `widget_*` files under `res/`.
+
+## Database migrations
+
+Run these once in the Supabase SQL editor, in order. The app keeps working before you do, and tells you which
+feature is waiting for which file.
+
+1. `supabase/migrations/003_replace_and_events.sql`: replacing a class inside its slot, and custom events.
+2. `supabase/migrations/004_versions_holidays_od.sql`: timetable versions (change it from a date), holiday ranges,
+   events that take several classes, and events that count as OD.

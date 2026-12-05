@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { CalendarClock, Check, Info } from 'lucide-react';
 import type { Data } from '../hooks/useAttendance';
-import { toISODate } from '../lib/attendanceEngine';
+import { activeSlots, toISODate } from '../lib/attendanceEngine';
 import { DAY_NAMES, WEEK_ORDER, resolveFollow, weekdayOfISO } from '../lib/dayRules';
 import { Modal, btnGhost, btnPrimary, card, inputCls } from './ui';
 
@@ -24,7 +24,8 @@ export function FollowDayModal({ d, date, onClose }: { d: Data; date: string; on
   const [scope, setScope] = useState<'today' | 'every'>(current.source === 'rule' ? 'every' : 'today');
   const [busy, setBusy] = useState(false);
 
-  const count = (dow: number) => d.slots.filter((s) => s.day_of_week === dow).length;
+  const slotsOnDate = activeSlots(d.slots, date);
+  const count = (dow: number) => slotsOnDate.filter((s) => s.day_of_week === dow).length;
   const marked = d.logs.filter((l) => l.date.slice(0, 10) === date).length;
   const ruleExists = d.weekdayRules.some((r) => r.day_of_week === real);
 
@@ -104,6 +105,7 @@ export function FollowDayModal({ d, date, onClose }: { d: Data; date: string; on
 
 /** Timetable-tab card: recurring rules for the weekend (e.g. "Saturday follows Monday"). */
 export function WeekendRules({ d }: { d: Data }) {
+  const nowSlots = activeSlots(d.slots, toISODate(new Date()));
   const options = WEEK_ORDER.filter((dow) => dow >= 1 && dow <= 5);
   return (
     <div className={`${card} space-y-3`}>
@@ -121,7 +123,7 @@ export function WeekendRules({ d }: { d: Data }) {
         <div className="grid gap-2 sm:grid-cols-2">
           {([6, 0] as const).map((dow) => {
             const rule = d.weekdayRules.find((r) => r.day_of_week === dow);
-            const own = d.slots.filter((s) => s.day_of_week === dow).length;
+            const own = nowSlots.filter((s) => s.day_of_week === dow).length;
             return (
               <label key={dow} className="block text-xs font-medium text-muted">
                 {DAY_NAMES[dow]}
@@ -129,7 +131,7 @@ export function WeekendRules({ d }: { d: Data }) {
                   onChange={(e) => void d.setWeekdayRule(dow, e.target.value === 'none' ? null : Number(e.target.value))}>
                   <option value="none">{own ? `Own timetable (${own} classes)` : 'No classes'}</option>
                   {options.map((o) => (
-                    <option key={o} value={o} disabled={!d.slots.some((s) => s.day_of_week === o)}>
+                    <option key={o} value={o} disabled={!nowSlots.some((s) => s.day_of_week === o)}>
                       Follow {DAY_NAMES[o]}'s timetable
                     </option>
                   ))}
