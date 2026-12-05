@@ -441,6 +441,28 @@ create policy "holidays_all_own" on public.holidays
   with check (exists (select 1 from public.semesters s
                       where s.id = holidays.semester_id and s.user_id = (select auth.uid())));
 
+-- ---------------------------------------------------------------------
+-- Delete my account (migration 005)
+-- ---------------------------------------------------------------------
+create or replace function public.delete_my_account()
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  uid uuid := auth.uid();
+begin
+  if uid is null then
+    raise exception 'Not signed in' using errcode = '28000';
+  end if;
+  delete from auth.users where id = uid;
+end;
+$$;
+
+revoke all on function public.delete_my_account() from public, anon;
+grant execute on function public.delete_my_account() to authenticated;
+
 -- =====================================================================
 -- Done. Verify in: Table Editor (RLS badge on each table) and
 -- Authentication > Policies.

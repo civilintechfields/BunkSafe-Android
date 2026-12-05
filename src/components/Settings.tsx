@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { AlertTriangle, LogOut, Monitor, Moon, Sun } from 'lucide-react';
+import { AlertTriangle, LogOut, Monitor, Moon, Sun, Trash2 } from 'lucide-react';
 import { useTheme, type ThemeMode } from '../lib/theme';
 import type { Data } from '../hooks/useAttendance';
 import DataTools from './DataTools';
@@ -7,6 +7,7 @@ import { CURRENT_VERSION } from '../lib/nativeUpdate';
 import { Modal, btnDanger, btnGhost, card, inputCls } from './ui';
 
 const PHRASE = 'NEW SEM';
+const DELETE_PHRASE = 'DELETE';
 const THEMES: { id: ThemeMode; label: string; Icon: typeof Sun }[] = [
   { id: 'light', label: 'Light', Icon: Sun },
   { id: 'dark', label: 'Dark', Icon: Moon },
@@ -15,6 +16,7 @@ const THEMES: { id: ThemeMode; label: string; Icon: typeof Sun }[] = [
 
 export default function Settings({ d, email, extra }: { d: Data; email: string; extra?: ReactNode }) {
   const [open, setOpen] = useState(false);
+  const [delOpen, setDelOpen] = useState(false);
   const { mode, setMode } = useTheme();
   return (
     <section className="space-y-5">
@@ -53,9 +55,15 @@ export default function Settings({ d, email, extra }: { d: Data; email: string; 
           database, but it disappears from the app.
         </p>
         <button className={btnDanger} onClick={() => setOpen(true)}>Archive &amp; start new semester</button>
+        <hr className="border-rose-300/60 dark:border-rose-500/30" />
+        <p className="text-sm text-rose-900/80 dark:text-rose-200/80">
+          Deletes your account and <b>all</b> of its data from the database. This cannot be undone.
+        </p>
+        <button className={btnDanger} onClick={() => setDelOpen(true)}><Trash2 size={16} /> Delete my account</button>
       </div>
 
       {open && <ArchiveModal d={d} onClose={() => setOpen(false)} />}
+      {delOpen && <DeleteAccountModal email={email} onDelete={d.deleteAccount} onClose={() => setDelOpen(false)} />}
     </section>
   );
 }
@@ -95,6 +103,37 @@ function ArchiveModal({ d, onClose }: { d: Data; onClose: () => void }) {
           </div>
         </div>
       )}
+    </Modal>
+  );
+}
+
+function DeleteAccountModal({ email, onDelete, onClose }: { email: string; onDelete: () => Promise<string | null>; onClose: () => void }) {
+  const [typed, setTyped] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true); setErr(null);
+    const e = await onDelete();
+    if (e) { setErr(e); setBusy(false); } // on success the app signs out and this screen disappears
+  };
+  return (
+    <Modal title="Delete your account?" onClose={busy ? () => {} : onClose}>
+      <div className="space-y-3">
+        <p className="text-sm text-muted">
+          This permanently deletes <b className="text-fg">{email}</b> and <b className="text-fg">all of its data</b>: every
+          semester (including archived ones), subjects, timetable, attendance, events and holidays. It cannot be undone.
+          Export a backup first if you might want it.
+        </p>
+        <p className="text-sm text-muted">Type <b className="font-mono text-fg">{DELETE_PHRASE}</b> to confirm.</p>
+        <input className={inputCls} value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus placeholder={DELETE_PHRASE} />
+        {err && <p role="alert" className="text-sm text-rose-600 dark:text-rose-300">{err}</p>}
+        <div className="flex justify-end gap-2">
+          <button className={btnGhost} onClick={onClose} disabled={busy}>Cancel</button>
+          <button className={btnDanger} disabled={typed.trim() !== DELETE_PHRASE || busy} onClick={() => void go()}>
+            {busy ? 'Deleting…' : 'Delete everything'}
+          </button>
+        </div>
+      </div>
     </Modal>
   );
 }

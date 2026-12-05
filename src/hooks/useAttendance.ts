@@ -679,6 +679,24 @@ export function useAttendance(userId: string) {
     if (r.error) await supabase.auth.signOut({ scope: 'local' }); // offline: just forget the session here
   };
 
+  // -------------------------------------------------------- delete account
+  /** Deletes the signed-in user and all their data on the server, then wipes this device's copy. Returns an error message, or null on success. */
+  const deleteAccount = async (): Promise<string | null> => {
+    if (!navigator.onLine) return 'You need to be online to delete your account.';
+    await writeChain.current;
+    const r = await supabase.rpc('delete_my_account');
+    if (r.error) {
+      return /delete_my_account|PGRST202|schema cache/i.test(`${r.error.code} ${r.error.message}`)
+        ? 'Account deletion is not set up yet. Run supabase/migrations/005_delete_account.sql in the Supabase SQL editor.'
+        : `Could not delete the account: ${r.error.message}`;
+    }
+    readyRef.current = false;
+    outboxRef.current = []; // anything still queued belongs to the deleted account
+    await kvDeleteMany([cacheKey(userId), outboxKey(userId)]);
+    await supabase.auth.signOut({ scope: 'local' });
+    return null;
+  };
+
   /** Logs for every percentage: your records plus the OD that "counts as OD" events add. */
   const statLogs = useMemo(() => logsWithEventOD(snap.logs, snap.events, snap.slots), [snap.logs, snap.events, snap.slots]);
 
@@ -691,6 +709,6 @@ export function useAttendance(userId: string) {
     holidays: snap.holidays, v4Ready: snap.v4Ready, addHoliday, updateHoliday, removeHoliday, statLogs,
     addLogs, setStatus, deleteLog, deleteLogs, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
     sync: { online, pending, syncing, lastSynced, syncNow: () => sync(true) },
-    signOut,
+    signOut, deleteAccount,
   };
 }

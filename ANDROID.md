@@ -85,3 +85,5 @@ feature is waiting for which file.
 1. `supabase/migrations/003_replace_and_events.sql`: replacing a class inside its slot, and custom events.
 2. `supabase/migrations/004_versions_holidays_od.sql`: timetable versions (change it from a date), holiday ranges,
    events that take several classes, and events that count as OD.
+3. `supabase/migrations/005_delete_account.sql`: lets **Settings > Danger zone > Delete my account** remove your login and all of
+   your data (every semester, including archived ones). Until you run it, the button explains what is missing.
