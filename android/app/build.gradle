@@ -1,10 +1,10 @@
 apply plugin: 'com.android.application'
 
 android {
-    namespace = "id.myhosting.safebunk"
+    namespace = "io.github.civilintechfields.bunksafe"
     compileSdk = rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "id.myhosting.safebunk"
+        applicationId "io.github.civilintechfields.bunksafe"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         // CI passes BUILD_NUMBER (GitHub run number) so every build has a higher versionCode and can update the last one.
