@@ -97,6 +97,32 @@ jobs:
             echo "::warning::No KEYSTORE_BASE64 secret: building with the debug key. Updates installed over an older build will fail. See ANDROID.md."
           fi
 
+      # Prints the PUBLIC half of the release signing key (safe to share; the private key and passwords are never shown).
+      # Use it to register the package name with Google. Find it on the run page under "Summary", or in this step's log.
+      - name: Show signing public key
+        if: env.KEYSTORE_PATH != ''
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          keytool -exportcert -rfc -alias "$KEY_ALIAS" -keystore "$KEYSTORE_PATH" -storepass:env KEYSTORE_PASSWORD > "$RUNNER_TEMP/cert.pem"
+          openssl x509 -in "$RUNNER_TEMP/cert.pem" -pubkey -noout > "$RUNNER_TEMP/public_key.pem"
+          SHA256="$(openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -fingerprint -sha256 | cut -d= -f2)"
+          SHA1="$(openssl x509 -in "$RUNNER_TEMP/cert.pem" -noout -fingerprint -sha1 | cut -d= -f2)"
+          {
+            echo "## Signing key for io.github.civilintechfields.bunksafe"
+            echo "Public information only. Paste whichever one Google asks for."
+            echo
+            echo "**SHA-256 certificate fingerprint**"
+            echo '```'; echo "$SHA256"; echo '```'
+            echo "**SHA-1 certificate fingerprint**"
+            echo '```'; echo "$SHA1"; echo '```'
+            echo "**Public key (PEM)**"
+            echo '```'; cat "$RUNNER_TEMP/public_key.pem"; echo '```'
+            echo "**Certificate (PEM)**"
+            echo '```'; cat "$RUNNER_TEMP/cert.pem"; echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
       - name: Build APK
         working-directory: android
         env:
