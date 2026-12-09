@@ -96,3 +96,12 @@ this as a **new app**: install it, sign in with the same account (your data live
 Every run prints the public half of your release signing key (SHA-256 fingerprint, public key and certificate) in the run's
 **Summary** page and in the "Show signing public key" step. It is public information; use it to register the package name with Google.
 It needs the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` secrets; without them the step is skipped.
+
+## Confirm-email link opens the app
+
+With "Confirm email" on in Supabase, signing up in the Android app sends a link that redirects to
+`io.github.civilintechfields.bunksafe://auth-callback`, which opens BunkSafe and signs the person in.
+In Supabase: **Authentication > URL Configuration**
+- **Site URL:** your website address (used for sign-ups made on the website).
+- **Redirect URLs:** add `io.github.civilintechfields.bunksafe://auth-callback` (or `io.github.civilintechfields.bunksafe://**`).
+Open the email on the same phone that has the app installed. If the address is missing from Redirect URLs, Supabase ignores it and sends people to the Site URL instead.

@@ -18,6 +18,14 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+
+            <!-- Confirm-email link: Supabase redirects to io.github.civilintechfields.bunksafe://auth-callback, which opens the app. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="io.github.civilintechfields.bunksafe" android:host="auth-callback" />
+            </intent-filter>
         </activity>
 
         <!-- Home-screen widget: today's classes. exported is required for the launcher to place it. -->

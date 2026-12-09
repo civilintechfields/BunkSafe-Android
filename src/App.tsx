@@ -15,6 +15,9 @@ import NotificationSettings, { NotifyWelcome } from './components/NotificationSe
 import { useNotifier } from './hooks/useNotifier';
 import { useNotificationActions } from './hooks/useNotificationActions';
 import { useWidgetSync } from './hooks/useWidgetSync';
+import { useAuthLinks } from './hooks/useAuthLinks';
+import { NATIVE_AUTH_REDIRECT } from './lib/authLink';
+import { isNative } from './lib/notify';
 import { UpdateBanner, usePwaUpdate } from './lib/pwa';
 import { OfflineBanner, SyncBadge, SyncCard } from './components/SyncStatus';
 
@@ -44,6 +47,7 @@ const AUTH_TIMEOUT_MS = 4000;
 
 export default function App() {
   const [user, setUser] = useState<Identity | null | undefined>(undefined);
+  const linkProblem = useAuthLinks();
   useEffect(() => {
     let alive = true;
     (async () => {
@@ -72,7 +76,7 @@ export default function App() {
   }, []);
 
   if (user === undefined) return <Center><Loader2 className="animate-spin text-brand" /></Center>;
-  return user ? <Dashboard key={user.id} user={user} /> : <Auth />;
+  return user ? <Dashboard key={user.id} user={user} /> : <Auth notice={linkProblem} />;
 }
 
 function Logo({ size = 32 }: { size?: number }) {
@@ -224,13 +228,14 @@ function PasswordInput({ value, onChange, placeholder, autoComplete, invalid }: 
   );
 }
 
-function Auth() {
+function Auth({ notice }: { notice?: string | null }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [confirm, setConfirm] = useState('');
   const [mode, setMode] = useState<'in' | 'up'>('in');
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { if (notice) setMsg({ text: notice, ok: false }); }, [notice]);
 
   const signingUp = mode === 'up';
   const mismatch = signingUp && confirm.length > 0 && password !== confirm;
@@ -250,7 +255,7 @@ function Auth() {
     }
     setBusy(true);
     const { data, error } = signingUp
-      ? await supabase.auth.signUp({ email, password })
+      ? await supabase.auth.signUp({ email, password, options: isNative ? { emailRedirectTo: NATIVE_AUTH_REDIRECT } : undefined })
       : await supabase.auth.signInWithPassword({ email, password });
     setBusy(false);
     if (error) setMsg({ text: error.message, ok: false });
