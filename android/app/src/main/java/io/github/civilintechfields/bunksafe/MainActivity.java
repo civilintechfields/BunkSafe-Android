@@ -1,4 +1,4 @@
-package id.myhosting.safebunk;
+package io.github.civilintechfields.bunksafe;
 
 import android.os.Bundle;
 

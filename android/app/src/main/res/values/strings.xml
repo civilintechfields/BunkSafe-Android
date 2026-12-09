@@ -2,6 +2,6 @@
 <resources>
     <string name="app_name">BunkSafe</string>
     <string name="title_activity_main">BunkSafe</string>
-    <string name="package_name">id.myhosting.safebunk</string>
-    <string name="custom_url_scheme">id.myhosting.safebunk</string>
+    <string name="package_name">io.github.civilintechfields.bunksafe</string>
+    <string name="custom_url_scheme">io.github.civilintechfields.bunksafe</string>
 </resources>

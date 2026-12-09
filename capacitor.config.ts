@@ -1,7 +1,7 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'id.myhosting.safebunk',
+  appId: 'io.github.civilintechfields.bunksafe',
   appName: 'BunkSafe',
   webDir: 'dist',
   android: { allowMixedContent: false },

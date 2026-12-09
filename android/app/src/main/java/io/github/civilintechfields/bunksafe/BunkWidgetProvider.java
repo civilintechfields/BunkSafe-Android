@@ -1,4 +1,4 @@
-package id.myhosting.safebunk;
+package io.github.civilintechfields.bunksafe;
 
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
@@ -29,7 +29,7 @@ public class BunkWidgetProvider extends AppWidgetProvider {
     static final String PREFS = "bunksafe_widget";
     static final String KEY_TODAY = "today";
     static final String KEY_PENDING = "pending";
-    static final String ACTION_MARK = "id.myhosting.safebunk.WIDGET_MARK";
+    static final String ACTION_MARK = "io.github.civilintechfields.bunksafe.WIDGET_MARK";
     private static final int MAX_ROWS = 5;
 
     @Override

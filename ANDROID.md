@@ -74,7 +74,7 @@ with **P** (present) and **A** (absent) buttons and your overall percentage.
   marked inside the app. On a holiday the widget says so and shows nothing to mark.
 - After midnight the widget asks you to open the app until it has today's classes.
 
-The native code is `android/app/src/main/java/id/myhosting/safebunk/`: `BunkWidgetProvider.java` (drawing and taps),
+The native code is `android/app/src/main/java/io/github/civilintechfields/bunksafe/`: `BunkWidgetProvider.java` (drawing and taps),
 `BunkWidgetPlugin.java` (the bridge to the web app) and the `widget_*` files under `res/`.
 
 ## Database migrations
@@ -87,3 +87,12 @@ feature is waiting for which file.
    events that take several classes, and events that count as OD.
 3. `supabase/migrations/005_delete_account.sql`: lets **Settings > Danger zone > Delete my account** remove your login and all of
    your data (every semester, including archived ones). Until you run it, the button explains what is missing.
+
+## Package name and signing public key
+
+The app's package name (application ID) is `io.github.civilintechfields.bunksafe`. It replaced `id.myhosting.safebunk`, so Android treats
+this as a **new app**: install it, sign in with the same account (your data lives in Supabase), then uninstall the old one.
+
+Every run prints the public half of your release signing key (SHA-256 fingerprint, public key and certificate) in the run's
+**Summary** page and in the "Show signing public key" step. It is public information; use it to register the package name with Google.
+It needs the `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD` and `KEY_ALIAS` secrets; without them the step is skipped.
