@@ -185,3 +185,17 @@ describe('helpers', () => {
   it('chunks', () => expect(chunk([1, 2, 3, 4, 5], 2)).toEqual([[1, 2], [3, 4], [5]]));
   it('uuid v4', () => expect(uuid()).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/));
 });
+
+describe('backup: exclude_from_total', () => {
+  it('round-trips the flag and omits it when false', () => {
+    const subjects = [
+      { id: 's1', name: 'Mentoring', category: 'theory' as const, min_attendance_pct: 0, fos_buffer_pct: 0, slot_weight: 1, exclude_from_total: true },
+      { id: 's2', name: 'Maths', category: 'theory' as const, min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1 },
+    ];
+    const b = buildBackup({ semester: { name: 'S1' }, subjects, slots: [], logs: [], weekdayRules: [], dateOverrides: [] } as never);
+    expect(b.subjects[0].exclude_from_total).toBe(true);
+    expect('exclude_from_total' in b.subjects[1]).toBe(false);
+    const parsed = parseBackup(JSON.stringify(b));
+    expect(parsed.ok && parsed.data.subjects[0].exclude_from_total).toBe(true);
+  });
+});

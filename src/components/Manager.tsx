@@ -145,7 +145,7 @@ export default function Manager({ d }: { d: Data }) {
               <div>
                 <p className="font-medium">{s.name}</p>
                 <p className="text-xs capitalize text-muted">
-                  {s.category} · Min {s.min_attendance_pct}% · FoS +{s.fos_buffer_pct}% · weight {s.slot_weight}
+                  {s.category} · Min {s.min_attendance_pct}% · FoS +{s.fos_buffer_pct}% · weight {s.slot_weight}{s.exclude_from_total ? ' · not in total' : ''}
                 </p>
               </div>
               <div className="flex gap-1">
@@ -171,6 +171,7 @@ function SubjectForm({ initial, onSave, onCancel }: {
     min_attendance_pct: initial?.min_attendance_pct ?? 75,
     fos_buffer_pct: initial?.fos_buffer_pct ?? 5,
     slot_weight: initial?.slot_weight ?? 1,
+    exclude_from_total: initial?.exclude_from_total ?? false,
   });
   const num = (k: 'min_attendance_pct' | 'fos_buffer_pct' | 'slot_weight', label: string, step = 1) => (
     <label className="text-xs font-medium text-muted">{label}
@@ -194,9 +195,21 @@ function SubjectForm({ initial, onSave, onCancel }: {
         {num('fos_buffer_pct', 'FoS buffer %')}
         {num('slot_weight', 'Slot weight')}
       </div>
+      <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-surface p-3 text-sm">
+        <input type="checkbox" className="mt-0.5 h-4 w-4 accent-[var(--brand-solid,#16a34a)]" checked={!v.exclude_from_total}
+          onChange={(e) => setV({ ...v, exclude_from_total: !e.target.checked })} />
+        <span>
+          <span className="font-medium">Count in total attendance</span>
+          <span className="block text-xs text-muted">Untick for things like mentoring or self learning: it is still tracked on its own, but left out of the overall, theory and practical totals.</span>
+        </span>
+      </label>
       <div className="flex justify-end gap-2">
         <button className={btnGhost} onClick={onCancel}>Cancel</button>
-        <button className={btnPrimary} disabled={!valid} onClick={() => onSave({ ...v, name: v.name.trim() })}>Save</button>
+        {/* exclude_from_total is only sent when it is (or was) true, so saving works before migration 006 is run */}
+        <button className={btnPrimary} disabled={!valid} onClick={() => {
+          const { exclude_from_total, ...rest } = v;
+          onSave({ ...rest, name: v.name.trim(), ...(exclude_from_total || initial?.exclude_from_total ? { exclude_from_total } : {}) });
+        }}>Save</button>
       </div>
     </div>
   );

@@ -55,7 +55,7 @@ export default function Analytics({ d }: { d: Data }) {
               <span className="text-[11px] font-bold">{s.hasData ? `${roundPct(s.currentPercentage, 0)}%` : '—'}</span>
             </Ring>
             <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{subject.name}</p>
+              <p className="truncate font-semibold">{subject.name}{subject.exclude_from_total && <span className="ml-2 rounded-full bg-subtle px-2 py-0.5 align-middle text-[10px] font-medium text-muted">not in total</span>}</p>
               <p className="text-xs capitalize text-muted">
                 {subject.category} · {s.attended}/{s.totalConducted} attended
               </p>
