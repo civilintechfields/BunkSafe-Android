@@ -13,6 +13,8 @@ export const BACKUP_VERSION = 1;
 export interface BackupSubject {
   id: string; name: string; category: SubjectCategory;
   min_attendance_pct: number; fos_buffer_pct: number; slot_weight: number;
+  /** Only written when true, so backups stay compatible with databases without migration 006. */
+  exclude_from_total?: boolean;
 }
 export interface BackupSlot {
   id: string; day_of_week: number; start_time: string; subject_id: string;
@@ -75,6 +77,7 @@ export function buildBackup(s: BackupSource, now: Date = new Date()): BackupData
     subjects: s.subjects.map((x) => ({
       id: x.id, name: x.name, category: x.category,
       min_attendance_pct: Number(x.min_attendance_pct), fos_buffer_pct: Number(x.fos_buffer_pct), slot_weight: Number(x.slot_weight),
+      ...(x.exclude_from_total ? { exclude_from_total: true } : {}),
     })),
     slots: s.slots.map((x) => ({
       id: x.id, day_of_week: x.day_of_week, start_time: x.start_time.slice(0, 5), subject_id: x.subject_id,
@@ -133,6 +136,7 @@ export function parseBackup(text: string): ParseResult {
     subjects.push({
       id: x.id, name: x.name.trim(), category: x.category,
       min_attendance_pct: x.min_attendance_pct as number, fos_buffer_pct: x.fos_buffer_pct as number, slot_weight: x.slot_weight as number,
+      ...(x.exclude_from_total === true ? { exclude_from_total: true } : {}),
     });
   }
 
@@ -250,6 +254,7 @@ export function remapBackup(
     return {
       id, semester_id: ctx.semesterId, name: s.name, category: s.category,
       min_attendance_pct: s.min_attendance_pct, fos_buffer_pct: s.fos_buffer_pct, slot_weight: s.slot_weight,
+      ...(s.exclude_from_total ? { exclude_from_total: true } : {}), // omitted when false so restore works before migration 006
     };
   });
   const slotMap = new Map<string, string>();

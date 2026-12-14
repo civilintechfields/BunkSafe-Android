@@ -23,6 +23,8 @@ export interface Subject {
   min_attendance_pct: number;
   fos_buffer_pct: number;
   slot_weight: number;
+  /** true = not counted in the total attendance (needs migration 006; absent/false otherwise). */
+  exclude_from_total?: boolean;
 }
 export type SubjectInput = Omit<Subject, 'id' | 'semester_id'>;
 export interface Semester { id: string; name: string }
@@ -66,6 +68,10 @@ const RETRY_EVERY_MS = 20_000;
 const PAGE = 1000; // PostgREST returns at most 1000 rows per request
 
 /** Postgres 42P01 / PostgREST PGRST205: the table has not been created yet. */
+/** A friendlier message when the exclude-from-total column is missing (migration 006 not run yet). */
+const friendlySaveError = (message: string) =>
+  /exclude_from_total/i.test(message) ? 'Excluding a subject from the total needs migration 006. Run supabase/migrations/006_exclude_from_total.sql in the Supabase SQL editor.' : message;
+
 const isMissingTable = (e: { code?: string; message: string }) =>
   e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message);
 
@@ -236,7 +242,7 @@ export function useAttendance(userId: string) {
     if (stalled) { setOnline(false); return; }
     setOnline(true);
     if (failed) {
-      setError(`${failed} change${failed > 1 ? 's' : ''} made offline could not be saved (${lastMsg}). Your data was refreshed from the server.`);
+      setError(`${failed} change${failed > 1 ? 's' : ''} made offline could not be saved (${friendlySaveError(lastMsg)}). Your data was refreshed from the server.`);
     }
     if (!outboxRef.current.length) await pull();
   }, [persist, pull]);

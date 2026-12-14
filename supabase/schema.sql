@@ -463,6 +463,12 @@ $$;
 revoke all on function public.delete_my_account() from public, anon;
 grant execute on function public.delete_my_account() to authenticated;
 
+-- ---------------------------------------------------------------------
+-- Exclude a subject from the total (migration 006)
+-- ---------------------------------------------------------------------
+alter table public.subjects
+  add column if not exists exclude_from_total boolean not null default false;
+
 -- =====================================================================
 -- Done. Verify in: Table Editor (RLS badge on each table) and
 -- Authentication > Policies.

@@ -318,3 +318,31 @@ describe('getDailyScheduleWithOverrides', () => {
     expect(() => getDailyScheduleWithOverrides('30/11/2026', slots, [])).toThrow(RangeError);
   });
 });
+
+describe('calculateOverallStats: exclude_from_total', () => {
+  const mk = (id: string, category: 'theory' | 'practical', exclude: boolean, att: number, abs: number) => ({
+    subject: { id, name: id, category, min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1, exclude_from_total: exclude },
+    logs: [
+      ...Array.from({ length: att }, () => ({ status: 'present' as const })),
+      ...Array.from({ length: abs }, () => ({ status: 'absent' as const })),
+    ],
+  });
+  it('leaves excluded subjects out of every total but keeps their own stats', () => {
+    const r = calculateOverallStats([mk('maths', 'theory', false, 9, 1), mk('mentoring', 'theory', true, 0, 10)]);
+    expect(r.overall.pooledPercentage).toBe(90);
+    expect(r.theory.pooledPercentage).toBe(90);
+    expect(r.overall.subjectCount).toBe(1);
+    expect(r.perSubject).toHaveLength(2);
+    expect(r.perSubject.find((x) => x.subject.id === 'mentoring')?.stats.currentPercentage).toBe(0);
+  });
+  it('includes everything when the flag is off or missing', () => {
+    const r = calculateOverallStats([mk('a', 'theory', false, 5, 5), mk('b', 'practical', false, 10, 0)]);
+    expect(r.overall.pooledPercentage).toBeCloseTo(75);
+    expect(r.practical.pooledPercentage).toBe(100);
+  });
+  it('shows no total when every subject is excluded', () => {
+    const r = calculateOverallStats([mk('only', 'theory', true, 3, 1)]);
+    expect(r.overall.pooledPercentage).toBeNull();
+    expect(r.overall.subjectCount).toBe(0);
+  });
+});

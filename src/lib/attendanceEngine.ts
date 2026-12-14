@@ -92,6 +92,8 @@ export interface SubjectConfig {
   fos_buffer_pct: number;
   /** How many "classes" one logged slot is worth (e.g. 2-hour lab = 2). Default 1. */
   slot_weight?: number;
+  /** true = tracked on its own but left out of the theory / practical / combined totals (mentoring, self learning...). Default false. */
+  exclude_from_total?: boolean;
 }
 
 export interface SubjectStatsOptions {
@@ -369,10 +371,12 @@ export function calculateOverallStats(
     };
   };
 
+  // Excluded subjects keep their own stats in perSubject but do not count towards any total.
+  const counted = perSubject.filter((r) => !r.subject.exclude_from_total);
   return {
-    theory: summarize(perSubject.filter((r) => r.subject.category === 'theory')),
-    practical: summarize(perSubject.filter((r) => r.subject.category === 'practical')),
-    overall: summarize(perSubject),
+    theory: summarize(counted.filter((r) => r.subject.category === 'theory')),
+    practical: summarize(counted.filter((r) => r.subject.category === 'practical')),
+    overall: summarize(counted),
     perSubject,
   };
 }

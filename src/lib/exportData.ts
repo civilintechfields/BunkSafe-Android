@@ -13,6 +13,7 @@ import type { Holiday } from './holidays';
 export interface ExportSubject {
   id: string; name: string; category: SubjectCategory;
   min_attendance_pct: number; fos_buffer_pct: number; slot_weight: number;
+  exclude_from_total?: boolean;
 }
 export interface ExportInput {
   semesterName: string;
