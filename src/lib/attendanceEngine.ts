@@ -94,6 +94,9 @@ export interface SubjectConfig {
   slot_weight?: number;
   /** true = tracked on its own but left out of the theory / practical / combined totals (mentoring, self learning...). Default false. */
   exclude_from_total?: boolean;
+  /** Corrections added on top of the daily marks to match the university's table (needs migration 007). Default 0. */
+  adj_conducted?: number;
+  adj_attended?: number;
 }
 
 export interface SubjectStatsOptions {
@@ -101,7 +104,16 @@ export interface SubjectStatsOptions {
   includeOD?: boolean;
   /** Classes per logged slot. Default 1. Ignored if not a finite number > 0. */
   slotWeight?: number;
+  /** Extra conducted / attended classes added on top of the logs (corrections to match the university). Default 0. */
+  adjustConducted?: number;
+  adjustAttended?: number;
 }
+
+/** The correction options for a subject, so every caller applies them the same way. */
+export const adjustmentOf = (s: { adj_conducted?: number; adj_attended?: number }): Pick<SubjectStatsOptions, 'adjustConducted' | 'adjustAttended'> => ({
+  adjustConducted: Number(s.adj_conducted) || 0,
+  adjustAttended: Number(s.adj_attended) || 0,
+});
 
 export interface SubjectStats {
   /** Attended classes (weighted by slotWeight). */
@@ -297,8 +309,11 @@ export function calculateSubjectStats(
     }
   }
 
-  const A = attendedSlots * w;
-  const T = conductedSlots * w;
+  // Corrections never make the totals negative or let attended exceed conducted.
+  const adjT = Number.isFinite(options.adjustConducted) ? (options.adjustConducted as number) : 0;
+  const adjA = Number.isFinite(options.adjustAttended) ? (options.adjustAttended as number) : 0;
+  const T = Math.max(0, conductedSlots * w + adjT);
+  const A = clamp(attendedSlots * w + adjA, 0, T);
 
   const status: AttendanceFlag = meetsThreshold(A, T, target)
     ? 'SAFE'
@@ -345,6 +360,7 @@ export function calculateOverallStats(
     stats: calculateSubjectStats(logs, subject.min_attendance_pct, subject.fos_buffer_pct, {
       includeOD,
       slotWeight: subject.slot_weight,
+      ...adjustmentOf(subject),
     }),
   }));
 

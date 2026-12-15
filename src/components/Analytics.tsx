@@ -6,6 +6,7 @@ import {
   type SubjectStats,
 } from '../lib/attendanceEngine';
 import type { Data } from '../hooks/useAttendance';
+import { UniversityTable } from './AttendanceTable';
 import { QuickTips, Ring, card, fmt } from './ui';
 
 const BAR: Record<SubjectStats['status'], string> = {
@@ -21,6 +22,7 @@ const RING: Record<SubjectStats['status'], string> = {
 
 export default function Analytics({ d }: { d: Data }) {
   const [includeOD, setIncludeOD] = useState(false);
+  const [view, setView] = useState<'cards' | 'table'>('cards');
   const stats = useMemo(
     () => calculateOverallStats(
       d.subjects.map((s) => ({ subject: s, logs: d.statLogs.filter((l) => l.subject_id === s.id) })),
@@ -39,6 +41,15 @@ export default function Analytics({ d }: { d: Data }) {
         </label>
       </div>
 
+      <div role="tablist" aria-label="Analytics view" className="grid grid-cols-2 gap-1 rounded-xl border border-line bg-surface p-1 text-sm font-medium">
+        {(['cards', 'table'] as const).map((v) => (
+          <button key={v} role="tab" aria-selected={view === v} onClick={() => setView(v)}
+            className={`rounded-lg py-1.5 transition ${view === v ? 'bg-brand-soft text-brand' : 'text-muted hover:text-fg'}`}>
+            {v === 'cards' ? 'Cards' : 'University table'}
+          </button>
+        ))}
+      </div>
+
       <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
         <Summary label="Theory" g={stats.theory} />
         <Summary label="Practical" g={stats.practical} />
@@ -47,7 +58,11 @@ export default function Analytics({ d }: { d: Data }) {
 
       {stats.perSubject.length === 0 && <p className="text-center text-sm text-muted">No subjects yet.</p>}
 
-      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+      {view === 'table' && stats.perSubject.length > 0 && (
+        <UniversityTable rows={stats.perSubject} theory={stats.theory} practical={stats.practical} includeOD={includeOD} d={d} />
+      )}
+
+      <div className={`grid grid-cols-1 gap-3 md:grid-cols-2 ${view === 'table' ? 'hidden' : ''}`}>
       {stats.perSubject.map(({ subject, stats: s }) => (
         <div key={subject.id} className={`${card} min-w-0`}>
           <div className="mb-3 flex items-center gap-3">

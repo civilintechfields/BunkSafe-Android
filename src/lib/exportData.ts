@@ -5,6 +5,7 @@
 import {
   calculateOverallStats, calculateSubjectStats, getDailyScheduleWithOverrides, slotActiveOn, toISODate,
   type AttendanceLog, type AttendanceStatus, type SubjectCategory, type TimetableSlot,
+  adjustmentOf,
 } from './attendanceEngine';
 import { DAY_NAMES, resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
 import { dayOptions, kindLabel, logsWithEventOD, type CustomEvent } from './customEvents';
@@ -14,6 +15,7 @@ export interface ExportSubject {
   id: string; name: string; category: SubjectCategory;
   min_attendance_pct: number; fos_buffer_pct: number; slot_weight: number;
   exclude_from_total?: boolean;
+  adj_conducted?: number; adj_attended?: number;
 }
 export interface ExportInput {
   semesterName: string;
@@ -110,7 +112,7 @@ export function summaryRows(input: ExportInput): SummaryRow[] {
   const logs = logsWithEventOD(input.logs, input.events ?? [], input.slots);
   return input.subjects.map((s) => {
     const st = calculateSubjectStats(
-      logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight },
+      logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight, ...adjustmentOf(s) },
     );
     return {
       name: s.name, category: s.category, attended: st.attended, conducted: st.totalConducted,

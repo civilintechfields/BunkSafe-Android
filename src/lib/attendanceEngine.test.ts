@@ -346,3 +346,27 @@ describe('calculateOverallStats: exclude_from_total', () => {
     expect(r.overall.subjectCount).toBe(0);
   });
 });
+
+describe('calculateSubjectStats: corrections to match the university', () => {
+  const logs = [...Array.from({ length: 6 }, () => ({ status: 'present' as const })), ...Array.from({ length: 2 }, () => ({ status: 'absent' as const }))];
+  it('adds a left-out attended class', () => {
+    const s = calculateSubjectStats(logs, 75, 5, { adjustConducted: 1, adjustAttended: 1 });
+    expect(s.totalConducted).toBe(9);
+    expect(s.attended).toBe(7);
+  });
+  it('adds an extra missed class and can remove one', () => {
+    expect(calculateSubjectStats(logs, 75, 5, { adjustConducted: 2 }).totalConducted).toBe(10);
+    const r = calculateSubjectStats(logs, 75, 5, { adjustConducted: -1 });
+    expect(r.totalConducted).toBe(7);
+  });
+  it('never goes negative or lets attended exceed conducted', () => {
+    expect(calculateSubjectStats(logs, 75, 5, { adjustConducted: -50, adjustAttended: -50 }).totalConducted).toBe(0);
+    const s = calculateSubjectStats(logs, 75, 5, { adjustAttended: 50 });
+    expect(s.attended).toBe(s.totalConducted);
+  });
+  it('flows into the overall total through the subject fields', () => {
+    const r = calculateOverallStats([{ subject: { category: 'theory', min_attendance_pct: 75, fos_buffer_pct: 5, adj_conducted: 2, adj_attended: 2 }, logs }]);
+    expect(r.overall.conducted).toBe(10);
+    expect(r.overall.attended).toBe(8);
+  });
+});
