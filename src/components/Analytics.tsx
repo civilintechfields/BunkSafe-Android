@@ -31,7 +31,7 @@ export default function Analytics({ d }: { d: Data }) {
 
   return (
     <section className="space-y-4">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-xl font-bold tracking-tight">Analytics</h1>
         <label className="flex cursor-pointer items-center gap-2 rounded-full border border-line bg-surface px-3 py-1.5 text-xs text-muted">
           <input type="checkbox" className="accent-green-600" checked={includeOD} onChange={(e) => setIncludeOD(e.target.checked)} />
@@ -39,7 +39,7 @@ export default function Analytics({ d }: { d: Data }) {
         </label>
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-3 gap-2 [&>*]:min-w-0">
         <Summary label="Theory" g={stats.theory} />
         <Summary label="Practical" g={stats.practical} />
         <Summary label="Combined" g={stats.overall} />
@@ -47,20 +47,21 @@ export default function Analytics({ d }: { d: Data }) {
 
       {stats.perSubject.length === 0 && <p className="text-center text-sm text-muted">No subjects yet.</p>}
 
-      <div className="grid gap-3 md:grid-cols-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
       {stats.perSubject.map(({ subject, stats: s }) => (
-        <div key={subject.id} className={card}>
+        <div key={subject.id} className={`${card} min-w-0`}>
           <div className="mb-3 flex items-center gap-3">
             <Ring value={s.hasData ? s.currentPercentage : 0} size={52} stroke={6} color={RING[s.status]}>
               <span className="text-[11px] font-bold">{s.hasData ? `${roundPct(s.currentPercentage, 0)}%` : '—'}</span>
             </Ring>
             <div className="min-w-0 flex-1">
-              <p className="truncate font-semibold">{subject.name}{subject.exclude_from_total && <span className="ml-2 rounded-full bg-subtle px-2 py-0.5 align-middle text-[10px] font-medium text-muted">not in total</span>}</p>
+              <p className="line-clamp-2 break-words font-semibold leading-snug">{subject.name}</p>
               <p className="text-xs capitalize text-muted">
                 {subject.category} · {s.attended}/{s.totalConducted} attended
               </p>
+              {subject.exclude_from_total && <span className="mt-1 inline-block rounded-full bg-subtle px-2 py-0.5 text-[10px] font-medium text-muted">Not in total</span>}
             </div>
-            <p className="text-lg font-bold tabular-nums">{s.hasData ? `${roundPct(s.currentPercentage, 1)}%` : '—'}</p>
+            <p className="shrink-0 text-lg font-bold tabular-nums">{s.hasData ? `${roundPct(s.currentPercentage, 1)}%` : '—'}</p>
           </div>
 
           {/* Progress bar with Minimum and FoS markers */}
@@ -69,7 +70,7 @@ export default function Analytics({ d }: { d: Data }) {
             <span className="absolute -top-1 h-4.5 w-0.5 rounded bg-fg" style={{ left: `${s.minPct}%` }} title={`Minimum ${s.minPct}%`} />
             <span className="absolute -top-1 h-4.5 w-0.5 rounded bg-brand" style={{ left: `${s.targetWithFoS}%` }} title={`FoS ${s.targetWithFoS}%`} />
           </div>
-          <div className="mt-2 flex gap-3 text-[11px] text-muted">
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-muted">
             <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-0.5 bg-fg" /> Min {s.minPct}%</span>
             <span className="flex items-center gap-1"><i className="inline-block h-2.5 w-0.5 bg-brand" /> FoS {s.targetWithFoS}%</span>
           </div>
@@ -88,10 +89,10 @@ function Summary({ label, g }: { label: string; g: GroupStats }) {
   return (
     <div className={`${card} text-center !p-3`}>
       <p className="text-xs text-muted">{label}</p>
-      <p className="bg-gradient-to-br from-emerald-400 to-green-600 bg-clip-text text-xl font-bold text-transparent">
+      <p className="bg-gradient-to-br from-emerald-400 to-green-600 bg-clip-text text-lg font-bold text-transparent sm:text-xl">
         {g.pooledPercentage === null ? '—' : `${roundPct(g.pooledPercentage, 1)}%`}
       </p>
-      <p className="text-[11px] text-muted">{g.subjectCount} subjects</p>
+      <p className="text-[11px] text-muted">{g.subjectCount} subject{g.subjectCount === 1 ? '' : 's'}</p>
     </div>
   );
 }
