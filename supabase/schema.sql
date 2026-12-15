@@ -469,6 +469,13 @@ grant execute on function public.delete_my_account() to authenticated;
 alter table public.subjects
   add column if not exists exclude_from_total boolean not null default false;
 
+-- ---------------------------------------------------------------------
+-- Fix totals to match the university (migration 007)
+-- ---------------------------------------------------------------------
+alter table public.subjects
+  add column if not exists adj_conducted numeric(8,2) not null default 0,
+  add column if not exists adj_attended  numeric(8,2) not null default 0;
+
 -- =====================================================================
 -- Done. Verify in: Table Editor (RLS badge on each table) and
 -- Authentication > Policies.

@@ -25,6 +25,9 @@ export interface Subject {
   slot_weight: number;
   /** true = not counted in the total attendance (needs migration 006; absent/false otherwise). */
   exclude_from_total?: boolean;
+  /** Corrections on top of the daily marks (needs migration 007). */
+  adj_conducted?: number;
+  adj_attended?: number;
 }
 export type SubjectInput = Omit<Subject, 'id' | 'semester_id'>;
 export interface Semester { id: string; name: string }
@@ -70,7 +73,9 @@ const PAGE = 1000; // PostgREST returns at most 1000 rows per request
 /** Postgres 42P01 / PostgREST PGRST205: the table has not been created yet. */
 /** A friendlier message when the exclude-from-total column is missing (migration 006 not run yet). */
 const friendlySaveError = (message: string) =>
-  /exclude_from_total/i.test(message) ? 'Excluding a subject from the total needs migration 006. Run supabase/migrations/006_exclude_from_total.sql in the Supabase SQL editor.' : message;
+  /adj_(conducted|attended)/i.test(message)
+    ? 'Fixing totals needs migration 007. Run supabase/migrations/007_subject_adjustments.sql in the Supabase SQL editor.'
+    : /exclude_from_total/i.test(message) ? 'Excluding a subject from the total needs migration 006. Run supabase/migrations/006_exclude_from_total.sql in the Supabase SQL editor.' : message;
 
 const isMissingTable = (e: { code?: string; message: string }) =>
   e.code === '42P01' || e.code === 'PGRST205' || /does not exist|schema cache/i.test(e.message);
@@ -438,6 +443,12 @@ export function useAttendance(userId: string) {
     }
   };
 
+  /** Sets the corrections that make a subject's totals match the university table (0 / 0 removes them). Needs migration 007. */
+  const adjustSubject = async (id: string, adj_conducted: number, adj_attended: number) => {
+    commit((s) => ({ ...s, subjects: s.subjects.map((x) => (x.id === id ? { ...x, adj_conducted, adj_attended } : x)) }),
+      [{ kind: 'update', table: 'subjects', match: { id }, patch: { adj_conducted, adj_attended } }]);
+  };
+
   const deleteSubject = async (id: string) => {
     commit( // the server cascades to slots + logs
       (s) => ({
@@ -713,7 +724,7 @@ export function useAttendance(userId: string) {
     setWeekdayRule, setDateOverride,
     events: snap.events, eventsReady: snap.eventsReady, replaceSlot, addEvent, updateEvent, setEventStatus, deleteEvents,
     holidays: snap.holidays, v4Ready: snap.v4Ready, addHoliday, updateHoliday, removeHoliday, statLogs,
-    addLogs, setStatus, deleteLog, deleteLogs, saveSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
+    addLogs, setStatus, deleteLog, deleteLogs, saveSubject, adjustSubject, deleteSubject, addSlot, updateSlot, removeSlot, importTimetable, archiveAndStartNew, restoreBackup,
     sync: { online, pending, syncing, lastSynced, syncNow: () => sync(true) },
     signOut, deleteAccount,
   };

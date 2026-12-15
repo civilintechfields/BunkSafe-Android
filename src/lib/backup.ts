@@ -15,6 +15,8 @@ export interface BackupSubject {
   min_attendance_pct: number; fos_buffer_pct: number; slot_weight: number;
   /** Only written when true, so backups stay compatible with databases without migration 006. */
   exclude_from_total?: boolean;
+  /** Only written when non-zero (migration 007). */
+  adj_conducted?: number; adj_attended?: number;
 }
 export interface BackupSlot {
   id: string; day_of_week: number; start_time: string; subject_id: string;
@@ -78,6 +80,8 @@ export function buildBackup(s: BackupSource, now: Date = new Date()): BackupData
       id: x.id, name: x.name, category: x.category,
       min_attendance_pct: Number(x.min_attendance_pct), fos_buffer_pct: Number(x.fos_buffer_pct), slot_weight: Number(x.slot_weight),
       ...(x.exclude_from_total ? { exclude_from_total: true } : {}),
+      ...(Number(x.adj_conducted) ? { adj_conducted: Number(x.adj_conducted) } : {}),
+      ...(Number(x.adj_attended) ? { adj_attended: Number(x.adj_attended) } : {}),
     })),
     slots: s.slots.map((x) => ({
       id: x.id, day_of_week: x.day_of_week, start_time: x.start_time.slice(0, 5), subject_id: x.subject_id,
@@ -137,6 +141,8 @@ export function parseBackup(text: string): ParseResult {
       id: x.id, name: x.name.trim(), category: x.category,
       min_attendance_pct: x.min_attendance_pct as number, fos_buffer_pct: x.fos_buffer_pct as number, slot_weight: x.slot_weight as number,
       ...(x.exclude_from_total === true ? { exclude_from_total: true } : {}),
+      ...(typeof x.adj_conducted === 'number' && x.adj_conducted !== 0 ? { adj_conducted: x.adj_conducted } : {}),
+      ...(typeof x.adj_attended === 'number' && x.adj_attended !== 0 ? { adj_attended: x.adj_attended } : {}),
     });
   }
 
@@ -255,6 +261,8 @@ export function remapBackup(
       id, semester_id: ctx.semesterId, name: s.name, category: s.category,
       min_attendance_pct: s.min_attendance_pct, fos_buffer_pct: s.fos_buffer_pct, slot_weight: s.slot_weight,
       ...(s.exclude_from_total ? { exclude_from_total: true } : {}), // omitted when false so restore works before migration 006
+      ...(Number(s.adj_conducted) ? { adj_conducted: Number(s.adj_conducted) } : {}),
+      ...(Number(s.adj_attended) ? { adj_attended: Number(s.adj_attended) } : {}),
     };
   });
   const slotMap = new Map<string, string>();

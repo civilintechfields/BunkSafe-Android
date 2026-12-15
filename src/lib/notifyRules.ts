@@ -5,6 +5,7 @@
 import {
   calculateSubjectStats, getDailyScheduleWithOverrides, toISODate,
   type AttendanceLog, type SubjectConfig, type TimetableSlot,
+  adjustmentOf,
 } from './attendanceEngine';
 import { resolveFollow, type DateOverride, type WeekdayRule } from './dayRules';
 import { dayOptions, logsWithEventOD, type CustomEvent } from './customEvents';
@@ -73,7 +74,7 @@ export function computeAlerts(input: SnapshotInput): AlertItem[] {
   for (const s of input.subjects) {
     const st = calculateSubjectStats(
       statLogs.filter((l) => l.subject_id === s.id),
-      s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight },
+      s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight, ...adjustmentOf(s) },
     );
     if (!st.hasData) continue;
     const pct = st.currentPercentage;

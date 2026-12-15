@@ -6,6 +6,7 @@
 import {
   calculateSubjectStats, getDailyScheduleWithOverrides, toISODate,
   type AttendanceLog, type SubjectStats,
+  adjustmentOf,
 } from './attendanceEngine';
 import { resolveFollow } from './dayRules';
 import { dayOptions, logsWithEventOD } from './customEvents';
@@ -51,7 +52,7 @@ function plannedLogs(input: SnapshotInput, iso: string, mode: LeaveMode): Attend
 }
 
 const statsOf = (s: SnapshotInput['subjects'][number], logs: ReadonlyArray<AttendanceLog>) =>
-  calculateSubjectStats(logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight });
+  calculateSubjectStats(logs.filter((l) => l.subject_id === s.id), s.min_attendance_pct, s.fos_buffer_pct, { slotWeight: s.slot_weight, ...adjustmentOf(s) });
 
 export function planLeave(input: SnapshotInput, dates: ReadonlyArray<string>, mode: LeaveMode): LeavePlan {
   const days = [...new Set(dates)].sort();

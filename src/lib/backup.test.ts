@@ -199,3 +199,17 @@ describe('backup: exclude_from_total', () => {
     expect(parsed.ok && parsed.data.subjects[0].exclude_from_total).toBe(true);
   });
 });
+
+describe('backup: subject corrections', () => {
+  it('round-trips adj_conducted / adj_attended and omits them when zero', () => {
+    const subjects = [
+      { id: 's1', name: 'Steel', category: 'theory' as const, min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1, adj_conducted: 2, adj_attended: 1 },
+      { id: 's2', name: 'Maths', category: 'theory' as const, min_attendance_pct: 75, fos_buffer_pct: 5, slot_weight: 1 },
+    ];
+    const b = buildBackup({ semester: { name: 'S1' }, subjects, slots: [], logs: [], weekdayRules: [], dateOverrides: [] } as never);
+    expect(b.subjects[0].adj_conducted).toBe(2);
+    expect('adj_conducted' in b.subjects[1]).toBe(false);
+    const parsed = parseBackup(JSON.stringify(b));
+    expect(parsed.ok && parsed.data.subjects[0].adj_attended).toBe(1);
+  });
+});

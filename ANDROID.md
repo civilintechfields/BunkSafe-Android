@@ -105,3 +105,7 @@ In Supabase: **Authentication > URL Configuration**
 - **Site URL:** your website address (used for sign-ups made on the website).
 - **Redirect URLs:** add `io.github.civilintechfields.bunksafe://auth-callback` (or `io.github.civilintechfields.bunksafe://**`).
 Open the email on the same phone that has the app installed. If the address is missing from Redirect URLs, Supabase ignores it and sends people to the Site URL instead.
+
+## Database migrations added after 005
+- `supabase/migrations/006_exclude_from_total.sql`: lets a subject (mentoring, self learning) be left out of the total attendance.
+- `supabase/migrations/007_subject_adjustments.sql`: lets you fix a subject's totals to match the university table (Analytics > University table > pencil).
