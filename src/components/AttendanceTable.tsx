@@ -2,12 +2,15 @@ import { useState } from 'react';
 import { Minus, Pencil, Plus } from 'lucide-react';
 import { calculateSubjectStats, roundPct, type GroupStats, type SubjectConfig, type SubjectStats } from '../lib/attendanceEngine';
 import type { Data } from '../hooks/useAttendance';
-import { Modal, btnGhost, btnPrimary, inputCls } from './ui';
+import { Modal, btnGhost, btnPrimary, fmt, inputCls } from './ui';
 
 export interface TableRow { subject: SubjectConfig; stats: SubjectStats }
 
 const pctText = (s: SubjectStats) => (s.hasData ? String(roundPct(s.currentPercentage, 2)) : '—');
 const num = (n: number) => String(roundPct(n, 2));
+/** Lectures you can miss in a row and stay at or above the minimum / must attend in a row to get back to it. */
+const skippable = (s: SubjectStats) => (s.hasData ? fmt(s.hardSkipsRemaining) : '—');
+const mustAttend = (s: SubjectStats) => (s.hasData ? fmt(s.classesNeededForMin) : '—');
 
 /** The same layout as the university portal: Subject | Total | Present | %, one table per type, with the overall figure underneath. */
 export function UniversityTable({ rows, theory, practical, includeOD, d }: {
@@ -25,19 +28,25 @@ export function UniversityTable({ rows, theory, practical, includeOD, d }: {
       <p className="text-xs text-muted">
         Same layout as the university portal, so you can compare line by line. Tap the pencil on a subject if the university shows different numbers.
       </p>
+      <p className="text-xs text-muted">
+        <b className="text-fg">Skippable</b> = lectures you can miss and still stay at or above the minimum.{' '}
+        <b className="text-fg">Must attend</b> = lectures you have to attend in a row to get back to the minimum.
+      </p>
       {shown.map(({ title, cat, g, count }) => {
         const list = rows.filter((r) => r.subject.category === cat);
         return (
           <div key={cat} className="overflow-hidden rounded-2xl border border-line bg-surface shadow-sm">
             <table className="w-full table-fixed border-collapse text-sm">
               <caption className="bg-subtle px-3 py-2 text-left text-xs font-semibold uppercase tracking-wide text-muted">{title}</caption>
-              <colgroup><col /><col className="w-11" /><col className="w-[3.4rem]" /><col className="w-[3.4rem]" /><col className="w-8" /></colgroup>
+              <colgroup><col /><col className="w-11" /><col className="w-[3.4rem]" /><col className="w-[3.4rem]" /><col className="hidden w-16 sm:table-column" /><col className="hidden w-[4.5rem] sm:table-column" /><col className="w-8" /></colgroup>
               <thead>
                 <tr className="border-b border-line text-[10px] uppercase tracking-wide text-muted">
                   <th className="px-2.5 py-2 text-left font-semibold">Subject</th>
                   <th className="px-0 py-2 text-center font-semibold">Total</th>
                   <th className="px-0 py-2 text-center font-semibold">Present</th>
                   <th className="px-1 py-2 text-center font-semibold">%</th>
+                  <th className="hidden px-1 py-2 text-center font-semibold sm:table-cell">Skippable</th>
+                  <th className="hidden px-1 py-2 text-center font-semibold sm:table-cell">Must attend</th>
                   <th><span className="sr-only">Fix</span></th>
                 </tr>
               </thead>
@@ -54,10 +63,17 @@ export function UniversityTable({ rows, theory, practical, includeOD, d }: {
                           {subject.exclude_from_total && adjusted && ' · '}
                           {adjusted && 'Adjusted to match the university'}
                         </span>
+                        {/* phones: no room for two more columns, so they sit under the name */}
+                        <span className="mt-1 flex flex-wrap gap-1 sm:hidden">
+                          <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-300">Skippable {skippable(s)}</span>
+                          <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${s.hasData && s.classesNeededForMin > 0 ? 'bg-rose-100 text-rose-800 dark:bg-rose-500/15 dark:text-rose-300' : 'bg-subtle text-muted'}`}>Must attend {mustAttend(s)}</span>
+                        </span>
                       </td>
                       <td className="px-1 py-2.5 text-center tabular-nums">{num(s.totalConducted)}</td>
                       <td className="px-1 py-2.5 text-center tabular-nums">{num(s.attended)}</td>
                       <td className={`px-1 py-2.5 text-center tabular-nums ${low ? 'font-semibold text-rose-600 underline dark:text-rose-400' : ''}`}>{pctText(s)}</td>
+                      <td className="hidden px-1 py-2.5 text-center tabular-nums text-emerald-700 dark:text-emerald-400 sm:table-cell">{skippable(s)}</td>
+                      <td className={`hidden px-1 py-2.5 text-center tabular-nums sm:table-cell ${s.hasData && s.classesNeededForMin > 0 ? 'font-semibold text-rose-600 dark:text-rose-400' : ''}`}>{mustAttend(s)}</td>
                       <td className="pr-0.5 text-center">
                         <button aria-label={`Fix ${subject.name} totals`} className="rounded-lg p-1 text-muted hover:bg-subtle" onClick={() => setFixing(subject)}>
                           <Pencil size={15} />
@@ -72,7 +88,7 @@ export function UniversityTable({ rows, theory, practical, includeOD, d }: {
                   <td className="px-2.5 py-2 text-right text-xs text-muted">Total</td>
                   <td className="px-1 py-2 text-center tabular-nums">{num(g.conducted)}</td>
                   <td className="px-1 py-2 text-center tabular-nums">{num(g.attended)}</td>
-                  <td colSpan={2} />
+                  <td colSpan={2} className="sm:hidden" /><td colSpan={4} className="hidden sm:table-cell" />
                 </tr>
               </tfoot>
             </table>
