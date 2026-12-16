@@ -70,14 +70,14 @@ export default function LeavePlanner({ d, onClose }: { d: Data; onClose: () => v
         </div>
         {mode === 'od' && <p className="text-xs text-muted">OD counts as attended only once your college approves it. If it is rejected it behaves like an absence.</p>}
 
-        <div className="grid grid-cols-[1fr_1fr_auto] items-end gap-2">
-          <label className={label}>From
-            <input type="date" className={`${inputCls} mt-1`} min={today} value={from} onChange={(e) => { setFrom(e.target.value); setSafe(null); }} />
+        <div className="grid grid-cols-2 items-end gap-2 sm:grid-cols-[1fr_1fr_auto]">
+          <label className={`${label} min-w-0`}>From
+            <input type="date" className={`${inputCls} mt-1 min-w-0`} min={today} value={from} onChange={(e) => { setFrom(e.target.value); setSafe(null); }} />
           </label>
-          <label className={label}>To (optional)
-            <input type="date" className={`${inputCls} mt-1`} min={from || today} value={to} onChange={(e) => setTo(e.target.value)} />
+          <label className={`${label} min-w-0`}>To (optional)
+            <input type="date" className={`${inputCls} mt-1 min-w-0`} min={from || today} value={to} onChange={(e) => setTo(e.target.value)} />
           </label>
-          <button className={btnPrimary} onClick={add} disabled={!from} aria-label="Add these dates"><Plus size={16} /> Add</button>
+          <button className={`${btnPrimary} col-span-2 sm:col-span-1`} onClick={add} disabled={!from} aria-label="Add these dates"><Plus size={16} /> Add</button>
         </div>
 
         {ranges.length > 0 && (
